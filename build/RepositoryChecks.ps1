@@ -38,7 +38,7 @@ function Assert-DependencyGroups([System.Xml.XmlElement]$metadata) {
     if (Compare-Object @('.NETStandard2.0','net10.0') $targets -CaseSensitive) { throw 'Unexpected dependency framework groups.' }
 }
 
-# Read paragraphs, including those in list items, from the already-parsed entry.
+# Read visible sentences and hard-separated lines, including those in list items.
 function Get-ChangelogLines($block) {
     if ($block -is [Markdig.Syntax.ContainerBlock]) {
         foreach ($child in $block) { Get-ChangelogLines $child }
@@ -56,7 +56,7 @@ function Get-ChangelogLines($block) {
             return $true
         })
         [void]$renderer.Render($block.Inline)
-        $writer.ToString() -split '\r?\n'
+        $writer.ToString() -split '\r?\n|(?<=[.!?])\s+'
     }
 }
 
@@ -82,8 +82,9 @@ function Assert-ReleaseEntry([string]$tag, [string]$version, [string]$changelog)
     $hasBullet = $false
     $finalStatus = '^(?:final|finalized|released|published)\.?$'
     $repairVerb = '(?:fixed|fixes|corrected|corrects|repaired|repairs|resolved|resolves|addressed|addresses)'
-    $transition = "(?:^|[.!?]\s+|(?:the (?:filter|parser|library|package)|this(?: release)?)\s+)$repairVerb\s+" +
-        '|\b(?:now|no longer|changed from|this removes|this fixes)\s+' +
+    # A standalone repair term can follow any subject or auxiliary. Keep compounds such as "fixed-size".
+    $transition = "(?<![\w\p{Pd}])$repairVerb(?![\w\p{Pd}])" +
+        '|\b(?:now|no longer|changed from|this removes)\s+' +
         '|^(?:previously|formerly|used to)\s+|\b(?:previously|formerly)\s+(?:incorrect\w*|unsupported|missing|lost|failed|ignored|broken|dropped)\b' +
         '|\bused to (?:fail|drop|ignore|reject|accept|lose|return|require)\b'
     $state = '(?:draft|pending|planned|unreleased|unpublished|TBD)(?: (?:release|publication))?|not (?:yet )?(?:published|released)'
@@ -101,7 +102,7 @@ function Assert-ReleaseEntry([string]$tag, [string]$version, [string]$changelog)
         }
         foreach ($line in Get-ChangelogLines $block) {
             $text = ($line -replace '\s+', ' ').Trim()
-            if ($text -match '^(?:Release )?status\s*:\s*(.*)$') {
+            if ($text -match '^(?:(?:Release|Publication) )?status\s*:\s*(.*)$') {
                 if ($Matches[1] -notmatch $finalStatus) { throw 'Expected a final release status.' }
             } elseif ($text -match $provisionalMarker) {
                 throw 'Expected a final release status.'

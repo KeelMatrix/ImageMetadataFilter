@@ -66,6 +66,57 @@ public class ScanHeaderTests
         Check(Image(Quant(0, 2), dc, ac), None);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task JfifRequiresFirstPositionAndOrderedFrameIds(bool progressive, bool color)
+    {
+        byte[] jfif = Segment(0xe0, Join("JFIF\0"u8.ToArray(), [1, 2, 0, 0, 1, 0, 1, 0, 0]));
+        byte[] adobe = Segment(0xee, Join("Adobe"u8.ToArray(), [0, 100, 0, 0, 0, 0, (byte)(color ? 1 : 0)]));
+        byte[] table = Quant(0);
+        byte[] Body(params byte[] ids) => Join(Huffman(0), Huffman(16), Frame(progressive, 8, ids),
+            Scan(progressive ? (byte)0 : (byte)63, ids));
+        byte[] standard = color ? Body(1, 2, 3) : Body(1);
+        byte[] alternate = color ? Body(9, 8, 7) : Body(9);
+
+        async Task Verify(ImageFilterFailure expected, params byte[][] segments)
+        {
+            byte[] image = Image(segments);
+            foreach (bool asyncIO in new[] { false, true })
+            {
+                using var input = new MemoryStream(Join([42], image)) { Position = 1 };
+                using var output = new MemoryStream();
+                var result = asyncIO ? await ImageMetadataFilter.FilterAsync(input, output) : ImageMetadataFilter.Filter(input, output);
+                Assert.Equal(expected, result.Failure);
+                if (expected == None) Assert.Equal(image, output.ToArray());
+                else
+                {
+                    Assert.False(result.Succeeded);
+                    Assert.Null(result.Orientation);
+                    Assert.Equal(ImagePresentationFields.None, result.PreservedFields);
+                }
+            }
+        }
+
+        await Verify(None, jfif, table, standard);
+        await Verify(None, [255, 255], jfif, table, standard); // marker fill before the first segment
+        await Verify(None, table, alternate);
+        await Verify(None, adobe, table, alternate);
+        await Verify(None, jfif, adobe, table, standard);
+        await Verify(MalformedContainer, table, jfif, standard);
+        await Verify(MalformedContainer, Segment(0xfe, []), jfif, table, standard);
+        await Verify(MalformedContainer, jfif, jfif, table, standard);
+        await Verify(MalformedContainer, jfif, table, alternate);
+        if (color)
+        {
+            await Verify(MalformedContainer, jfif, table, Body(2, 1, 3));
+            await Verify(MalformedContainer, jfif, table, Body(1, 3, 2));
+            await Verify(MalformedContainer, jfif, table, Body(1, 2, 4));
+        }
+    }
+
     [Fact]
     public void AdobeMarkerHasRecognizedVersionFlagsAndColorTransform()
     {

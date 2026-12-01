@@ -43,7 +43,9 @@ internal static class Images
     internal static byte[] Jpeg(params byte[][] segments)
     {
         var original = Fixture("base.jpg");
-        return Join(original[..2], Join(segments), original[2..]);
+        // Keep the fixture's JFIF header immediately after SOI.
+        int afterJfif = 4 + BinaryPrimitives.ReadUInt16BigEndian(original.AsSpan(4));
+        return Join(original[..afterJfif], Join(segments), original[afterJfif..]);
     }
 
     internal static byte[] Packet(string xml) => Chunk("iTXt", Join("XML:com.adobe.xmp\0\0\0\0\0"u8.ToArray(), Encoding.UTF8.GetBytes(xml)));

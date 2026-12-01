@@ -21,7 +21,7 @@ internal sealed class JpegHeaders
         internal readonly int[] Bits = Enumerable.Repeat(-1, 64).ToArray();
     }
 
-    internal void Header(int code, byte[] d)
+    internal void Header(int code, byte[] d, bool jfif)
     {
         if (code == 0xdd)
         {
@@ -43,6 +43,7 @@ internal sealed class JpegHeaders
                 components.Add(d[p], new(components.Count, d[p + 2], h * v));
             }
             Require(d[0] == 8 && (d[1] | d[2]) != 0 && d[5] is 1 or 3, UnsupportedFeature);
+            Require(!jfif || components.All(component => component.Key == component.Value.Order + 1));
             Require(!hasWideDefinition);
             if (!progressive)
                 for (int cls = 0; cls < 2; cls++) Require(!huffman[cls, 2] && !huffman[cls, 3]);

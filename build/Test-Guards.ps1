@@ -67,6 +67,27 @@ foreach ($line in '**Status:** Planned.', 'This release is not yet published.', 
 }
 Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n- Reads fixed-size fields.`n`n## 1.2.2 - 2025-01-01`nFixed an old defect."
 
+# The same visible words carry the same meaning in a paragraph and a capability list.
+$decisions = @(
+    @{ Line = 'Publication status: Pending.'; Accept = $false }
+    @{ Line = '**Publication status:** _Not yet published_.'; Accept = $false }
+    @{ Line = 'Retains ICC profiles. Publication status: Pending.'; Accept = $false }
+    @{ Line = 'Publication status: Final.'; Accept = $true }
+    @{ Line = 'Incorrect JPEG orientation was **fixed**.'; Accept = $false }
+    @{ Line = 'This version fixes incorrect JPEG orientation.'; Accept = $false }
+    @{ Line = 'The metadata reader corrected an orientation error.'; Accept = $false }
+    @{ Line = 'Two orientation errors have been resolved.'; Accept = $false }
+    @{ Line = 'Reads fixed-size fields and writes fixed-width values.'; Accept = $true }
+    @{ Line = 'Preserves JPEG orientation.'; Accept = $true }
+)
+foreach ($case in $decisions) {
+    foreach ($entry in "$title`n`n$($case.Line)`n`n$added", "$good`n- $($case.Line)") {
+        if ($case.Accept) { Assert-ReleaseEntry 'v1.2.3' '1.2.3' $entry }
+        else { Expect-Failure { Assert-ReleaseEntry 'v1.2.3' '1.2.3' $entry } "Accepted: $($case.Line)" }
+    }
+}
+Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n`n~~~text`nPublication status: Pending.`n~~~`n`n## 1.2.2 - 2025-01-01`nIncorrect orientation was fixed."
+
 $framework = '<group targetFramework="net10.0"/>'
 $standard = '<group targetFramework=".NETStandard2.0"/>'
 $dependency = '<dependency id="Other" version="1.0.0"/>'

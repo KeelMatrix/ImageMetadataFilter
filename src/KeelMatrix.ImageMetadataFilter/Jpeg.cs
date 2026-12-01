@@ -165,7 +165,7 @@ internal sealed partial class Operation
                 scanned = true;
                 nextRestart = 0;
             }
-            else jpeg.Header(code, data);
+            else jpeg.Header(code, data, jfif);
             if (length >= 0) await Segment(code, data, length, fill).ConfigureAwait(false);
             code = code == 0xda ? await Entropy().ConfigureAwait(false) : await Marker().ConfigureAwait(false);
         }
@@ -177,7 +177,9 @@ internal sealed partial class Operation
         {
             case 0xfe: JpegComments++; return -1;
             case 0xe0 when Prefix(data, "JFIF\0"):
-                Require(!jfif && data.Length >= 14 && data[7] <= 2 && U16(data, 8) > 0 && U16(data, 10) > 0);
+                // Location is the input offset of the marker's first FF, including any fill.
+                Require(Location == JpegMagic.Length);
+                Require(data.Length >= 14 && data[7] <= 2 && U16(data, 8) > 0 && U16(data, 10) > 0);
                 Require(data[5] == 1 && data[6] <= 2, UnsupportedFeature);
                 Require(data.Length == 14 + 3 * data[12] * data[13]);
                 jfif = true;
