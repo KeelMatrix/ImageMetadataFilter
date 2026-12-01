@@ -62,6 +62,31 @@ public class StreamTests
                     }
     }
 
+    [Theory]
+    [InlineData("base.jpg")]
+    [InlineData("progressive.jpg")]
+    [InlineData("restart-base.jpg")]
+    [InlineData("fill-rst.jpg")]
+    public async Task EntropyLocationsAreRelativeAndIndependentOfReadSize(string file)
+    {
+        byte[] scan = Fixture(file)[..^2];
+        foreach (byte[] tail in new byte[][] { [], [255, 0], [255, 255], [255, 255, 0xd7] })
+        {
+            bool wrongRestart = tail.LastOrDefault() == 0xd7;
+            byte[] source = Join([42, 43], scan, tail);
+            foreach (int block in new[] { 1, 7, 65536 })
+                foreach (bool asyncIO in new[] { false, true })
+                {
+                    using var memory = new MemoryStream(source) { Position = 2 };
+                    var input = new Guard(memory, true, asyncIO, false, block);
+                    var result = asyncIO ? await ImageMetadataFilter.FilterAsync(input, Stream.Null) :
+                        ImageMetadataFilter.Filter(input, Stream.Null);
+                    Assert.Equal(MalformedContainer, result.Failure);
+                    Assert.Equal(scan.Length + (wrongRestart ? 0 : tail.Length), result.FailureOffset);
+                }
+        }
+    }
+
     [Fact]
     public async Task CancellationAndWriteFaultsPropagate()
     {

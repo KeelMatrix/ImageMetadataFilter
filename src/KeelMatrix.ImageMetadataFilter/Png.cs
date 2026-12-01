@@ -41,13 +41,19 @@ internal sealed partial class Operation
         {
             Location = IO.Position;
             CountContainer();
-            await IO.Read(chunkHeader, 0, 8).ConfigureAwait(false);
+            // Keep split IDAT headers and checksums in the same async operation
+            // as the payload, including when every chunk begins at a read boundary.
+            for (int n = 0; n < chunkHeader.Length;)
+            {
+                Require(await IO.Available());
+                n += IO.Take(chunkHeader, n, chunkHeader.Length - n);
+            }
             uint declared = U32(chunkHeader, 0);
             Require(declared <= int.MaxValue);
             int length = (int)declared;
             for (int i = 4; i < 8; i++) Require(chunkHeader[i] is >= 65 and <= 90 or >= 97 and <= 122);
             Require(chunkHeader[6] <= 90);
-            string name = Encoding.ASCII.GetString(chunkHeader, 4, 4);
+            string name = U32(chunkHeader, 4) == 0x49444154 ? "IDAT" : Encoding.ASCII.GetString(chunkHeader, 4, 4);
             uint crc = Crc(uint.MaxValue, chunkHeader, 4, 4);
             Require(containerCount != 1 || name == "IHDR");
             if (name == "IDAT")
@@ -62,14 +68,19 @@ internal sealed partial class Operation
                 await IO.Write(chunkHeader, 0, 8).ConfigureAwait(false);
                 while (length > 0)
                 {
-                    Require(await IO.Available().ConfigureAwait(false));
-                    int take = Math.Min(length, IO.End - IO.Start);
+                    Require(await IO.Available());
+                    int take = Math.Min(length, Math.Min(IO.WriteRoom, IO.End - IO.Start));
                     crc = Crc(crc, IO.Buffer, IO.Start, take);
                     await IO.Write(IO.Buffer, IO.Start, take).ConfigureAwait(false);
                     IO.Start += take;
                     length -= take;
                 }
-                await CheckCrc(crc).ConfigureAwait(false);
+                for (int n = 0; n < checksum.Length;)
+                {
+                    Require(await IO.Available());
+                    n += IO.Take(checksum, n, checksum.Length - n);
+                }
+                Require(U32(checksum, 0) == ~crc);
                 await IO.Write(checksum, 0, 4).ConfigureAwait(false);
                 continue;
             }
@@ -178,39 +189,17 @@ internal sealed partial class Operation
             Require(p + 2 <= data.Length && data[p] <= 1 && data[p + 1] == 0);
             compressed = data[p] == 1;
             p += 2;
-            for (int i = 0; i < 2; i++)
-            {
-                while (p < data.Length && data[p] != 0)
-                {
-                    if ((p & 4095) == 0) token.ThrowIfCancellationRequested();
-                    p++;
-                }
-                Require(p < data.Length);
-                p++;
-            }
+            int language = p;
+            int separator = TextSeparator(data, p);
+            PngLanguageTag.Validate(data, p, separator, token);
+            p = separator + 1;
+            int translated = TextSeparator(data, p);
+            ValidateText(data, p, translated, true);
+            if (xmp) Require(language == separator && p == translated, UnsupportedFeature);
+            p = translated + 1;
             Require(!compressed || p < data.Length);
         }
-        if (!compressed && !xmp)
-        {
-            var decoder = name == "iTXt" ? new UTF8Encoding(false, true).GetDecoder() : null;
-            var chars = decoder == null ? null : new char[4096];
-            while (p < data.Length)
-            {
-                token.ThrowIfCancellationRequested();
-                int size = Math.Min(4096, data.Length - p);
-                Require(Array.IndexOf(data, (byte)0, p, size) < 0);
-                if (decoder != null)
-                {
-                    try
-                    {
-                        decoder.Convert(data, p, size, chars!, 0, chars!.Length, p + size == data.Length,
-                            out size, out _, out _);
-                    }
-                    catch (DecoderFallbackException) { throw new Refusal(MalformedContainer); }
-                }
-                p += size;
-            }
-        }
+        if (!compressed && !xmp) ValidateText(data, p, data.Length, name == "iTXt");
         if (xmp)
         {
             Require(!compressed && name == "iTXt", UnsupportedFeature);
@@ -219,9 +208,44 @@ internal sealed partial class Operation
         else PngTextChunks++;
     }
 
+    private int TextSeparator(byte[] data, int start)
+    {
+        while (start < data.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(StreamCursor.BlockSize, data.Length - start);
+            int end = Array.IndexOf(data, (byte)0, start, count);
+            if (end >= 0) return end;
+            start += count;
+        }
+        throw new Refusal(MalformedContainer);
+    }
+
+    private void ValidateText(byte[] data, int start, int end, bool utf8)
+    {
+        if (start == end) return;
+        var decoder = utf8 ? new UTF8Encoding(false, true).GetDecoder() : null;
+        var chars = utf8 ? new char[4096] : null;
+        while (start < end)
+        {
+            token.ThrowIfCancellationRequested();
+            int size = Math.Min(4096, end - start);
+            Require(Array.IndexOf(data, (byte)0, start, size) < 0);
+            if (decoder != null)
+            {
+                try
+                {
+                    decoder.Convert(data, start, size, chars!, 0, chars!.Length, start + size == end,
+                        out size, out _, out _);
+                }
+                catch (DecoderFallbackException) { throw new Refusal(MalformedContainer); }
+            }
+            start += size;
+        }
+    }
+
     private void CheckPresentation(string name, byte[] d, int key)
     {
-        int max = (1 << depth) - 1;
         switch (name)
         {
             case "IHDR":
@@ -249,14 +273,14 @@ internal sealed partial class Operation
                 {
                     Require(background || color is 0 or 2);
                     Require(d.Length == (color is 0 or 4 ? 2 : 6));
-                    for (int i = 0; i < d.Length; i += 2) Require(U16(d, i) <= max);
+                    // PNG readers use only the low bit-depth bits of each stored sample.
                 }
                 break;
             case "sBIT":
                 int components = color switch { 0 => 1, 4 => 2, 6 => 4, _ => 3 };
                 Require(d.Length == components && d.All(value => value > 0 && value <= (color == 3 ? 8 : depth)));
                 break;
-            case "pHYs": Require(d[8] <= 1); break;
+            case "pHYs": Require(U32(d, 0) <= int.MaxValue && U32(d, 4) <= int.MaxValue && d[8] <= 1); break;
             case "gAMA":
                 uint gamma = U32(d, 0);
                 Require(gamma is > 0 and <= int.MaxValue);

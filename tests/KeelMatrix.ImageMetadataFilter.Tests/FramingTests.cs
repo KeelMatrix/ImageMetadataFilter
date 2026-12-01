@@ -23,7 +23,7 @@ public class FramingTests
             Change(192,11,0),Change(192,12,5),Change(218,4,0),Change(218,5,99),Change(218,6,0x44),Change(218,13,1)})
             Assert.Equal(MalformedContainer, Filter(data).result.Failure);
         foreach (var bad in new[] { Change(192, 9, 4), Change(192, 4, 12) })
-            Assert.Equal(UnsupportedFeature, Filter(bad).result.Failure);
+            Assert.Equal(MalformedContainer, Filter(bad).result.Failure);
         var late = Join(original[..^2], Segment(254, []), original[^2..]);
         Assert.Equal(UnsupportedFeature, Filter(late).result.Failure);
         foreach (var id in new[] { "MPF\0", "HDRGM", "http://ns.adobe.com/xmp/extension/\0", "JFXX\0", "Adobe?" })

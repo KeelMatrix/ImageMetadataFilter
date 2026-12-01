@@ -1,5 +1,7 @@
 # Changelog
 
+This file records user-visible changes to KeelMatrix.ImageMetadataFilter.
+
 ## [Unreleased]
 
 ### Added

@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Feed, [Parameter(Mandatory)][string]$Version, [switch]$DevelopmentPackage)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/RepositoryChecks.ps1"
 $id = 'KeelMatrix.ImageMetadataFilter'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $sha = git -C $root rev-parse HEAD
@@ -65,7 +66,7 @@ foreach ($ext in @('nupkg','snupkg')) {
         $projectFile = "$root/src/$id/$id.csproj"
         $props = ([xml](Get-Content -Raw $projectFile)).Project.PropertyGroup
         if ($meta.description -cne $props.Description -or $meta.tags -cne $props.PackageTags.Replace(';',' ')) { throw 'Packed discovery metadata differs.' }
-        if (@($meta.SelectNodes("dependencies/group/dependency")).Count) { throw "Unexpected runtime dependency." }
+        Assert-DependencyGroups $meta
         foreach ($pair in @(@('README.md',"src/$id/README.md"),@('LICENSE','LICENSE'))) {
             if ((Get-Hash $archive.GetEntry($pair[0]).Open()) -ne (Get-FileHash "$root/$($pair[1])").Hash) { throw "Packed $($pair[0]) differs." }
         }

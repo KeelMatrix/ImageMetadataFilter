@@ -48,9 +48,14 @@ internal static class XmpReader
     internal static void Read(byte[] bytes, int offset, Presentation presentation, ImageFilterOptions limits,
         ref int nodes, CancellationToken token)
     {
-        // XML in standard XMP uses Unicode. Count decoded code units before XML newline/entity normalization.
+        // JPEG APP1 and PNG iTXt carry UTF-8 XMP. Count decoded code units before XML normalization.
         int length = bytes.Length - offset;
-        var encoding = EncodingFor(bytes, ref offset, ref length);
+        if (length >= 3 && bytes[offset] == 0xef && bytes[offset + 1] == 0xbb && bytes[offset + 2] == 0xbf)
+        {
+            offset += 3;
+            length -= 3;
+        }
+        var encoding = new UTF8Encoding(false, true);
         try
         {
             var decoder = encoding.GetDecoder();
@@ -77,6 +82,11 @@ internal static class XmpReader
                 token.ThrowIfCancellationRequested();
                 nodes++;
                 Require(nodes <= limits.MaxXmpNodesAndAttributes, ContainerLimitExceeded);
+                if (xml.NodeType == XmlNodeType.XmlDeclaration)
+                {
+                    var declared = xml.GetAttribute("encoding");
+                    Require(declared == null || string.Equals(declared, "UTF-8", StringComparison.OrdinalIgnoreCase));
+                }
                 if (xml.NodeType == XmlNodeType.Element)
                 {
                     Require(orientationDepth < 0);
@@ -121,30 +131,4 @@ internal static class XmpReader
         }
     }
 
-    private static Encoding EncodingFor(byte[] b, ref int p, ref int n)
-    {
-        uint prefix = n >= 4 ? ((uint)b[p] << 24) | ((uint)b[p + 1] << 16) | ((uint)b[p + 2] << 8) | b[p + 3] : 0;
-        int skip = 0;
-        Encoding encoding;
-        if (prefix is 0xfffe0000 or 0x0000feff or 0x3c000000 or 0x0000003c)
-        {
-            encoding = new UTF32Encoding(prefix is 0x0000feff or 0x0000003c, false, true);
-            if (prefix is 0xfffe0000 or 0x0000feff) skip = 4;
-        }
-        else if (n >= 2 && ((b[p] == 0xfe && b[p + 1] == 0xff) || (b[p] == 0xff && b[p + 1] == 0xfe)))
-        {
-            encoding = new UnicodeEncoding(b[p] == 0xfe, false, true);
-            skip = 2;
-        }
-        else if (n >= 2 && (b[p] == 0 || b[p + 1] == 0))
-            encoding = new UnicodeEncoding(b[p] == 0, false, true);
-        else
-        {
-            encoding = new UTF8Encoding(false, true);
-            if (n >= 3 && b[p] == 239 && b[p + 1] == 187 && b[p + 2] == 191) skip = 3;
-        }
-        p += skip;
-        n -= skip;
-        return encoding;
-    }
 }

@@ -24,6 +24,20 @@ function Assert-Classification([string]$manifestJson, $projects) {
     }
 }
 
+# NuGet qualifies these elements with the nuspec schema namespace.
+function Assert-DependencyGroups([System.Xml.XmlElement]$metadata) {
+    $ns = [System.Xml.XmlNamespaceManager]::new($metadata.OwnerDocument.NameTable)
+    $ns.AddNamespace('n', $metadata.NamespaceURI)
+    $containers = $metadata.SelectNodes('n:dependencies', $ns)
+    $groups = $metadata.SelectNodes('n:dependencies/n:group', $ns)
+    if ($containers.Count -ne 1 -or $groups.Count -ne 2 -or
+        $containers[0].SelectNodes('*').Count -ne 2 -or $metadata.SelectNodes('n:dependencies/n:group/*', $ns).Count) {
+        throw 'Expected exactly two empty runtime dependency groups.'
+    }
+    $targets = @($groups | ForEach-Object { $_.GetAttribute('targetFramework') })
+    if (Compare-Object @('.NETStandard2.0','net10.0') $targets -CaseSensitive) { throw 'Unexpected dependency framework groups.' }
+}
+
 # Read paragraphs, including those in list items, from the already-parsed entry.
 function Get-ChangelogLines($block) {
     if ($block -is [Markdig.Syntax.ContainerBlock]) {
@@ -67,7 +81,14 @@ function Assert-ReleaseEntry([string]$tag, [string]$version, [string]$changelog)
     $inAdded = $false
     $hasBullet = $false
     $finalStatus = '^(?:final|finalized|released|published)\.?$'
-    $provisionalMarker = '^(?:(?:draft|pending|planned|unreleased|unpublished|TBD)(?: (?:release|publication))?|not (?:yet )?(?:published|released))\.?$'
+    $repairVerb = '(?:fixed|fixes|corrected|corrects|repaired|repairs|resolved|resolves|addressed|addresses)'
+    $transition = "(?:^|[.!?]\s+|(?:the (?:filter|parser|library|package)|this(?: release)?)\s+)$repairVerb\s+" +
+        '|\b(?:now|no longer|changed from|this removes|this fixes)\s+' +
+        '|^(?:previously|formerly|used to)\s+|\b(?:previously|formerly)\s+(?:incorrect\w*|unsupported|missing|lost|failed|ignored|broken|dropped)\b' +
+        '|\bused to (?:fail|drop|ignore|reject|accept|lose|return|require)\b'
+    $state = '(?:draft|pending|planned|unreleased|unpublished|TBD)(?: (?:release|publication))?|not (?:yet )?(?:published|released)'
+    $provisionalMarker = "^(?:$state)\.?$|\b(?:this|the) (?:release|version|package) (?:is|remains) (?:still )?(?:a )?(?:$state)\b" +
+        '|\b(?:this|the) (?:release|version|package) has not (?:yet )?been (?:published|released)\b'
     for ($i = $blocks.IndexOf($target[0].Block) + 1; $i -lt $blocks.Count; $i++) {
         $block = $blocks[$i]
         if ($block -is [Markdig.Syntax.HeadingBlock]) {
@@ -80,10 +101,12 @@ function Assert-ReleaseEntry([string]$tag, [string]$version, [string]$changelog)
         }
         foreach ($line in Get-ChangelogLines $block) {
             $text = ($line -replace '\s+', ' ').Trim()
-            if ($text -match '^Release status\s*:\s*(.*)$') {
+            if ($text -match '^(?:Release )?status\s*:\s*(.*)$') {
                 if ($Matches[1] -notmatch $finalStatus) { throw 'Expected a final release status.' }
             } elseif ($text -match $provisionalMarker) {
                 throw 'Expected a final release status.'
+            } elseif ($text -match $transition) {
+                throw 'Describe first-release capabilities without repair history.'
             } elseif ($block -is [Markdig.Syntax.ListBlock] -and $text -and $text -notmatch $finalStatus) {
                 $hasBullet = $true
             }

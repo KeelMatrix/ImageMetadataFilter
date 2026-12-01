@@ -49,7 +49,7 @@ public sealed class ImageFilterOptions
     /// <summary>Maximum aggregate metadata payload bytes.</summary>
     public long MaxTotalMetadataBytes { get; }
 
-    /// <summary>Maximum ICC profile bytes.</summary>
+    /// <summary>Maximum combined JPEG ICC data bytes or compressed PNG iCCP data bytes, excluding wrappers.</summary>
     public int MaxIccProfileBytes { get; }
 
     /// <summary>Maximum container markers or chunks.</summary>

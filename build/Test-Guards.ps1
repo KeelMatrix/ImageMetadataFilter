@@ -55,6 +55,32 @@ Expect-Failure { Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n- **Release`n  sta
 Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n- Reports edits that are`n  pending.`n- **Release`n  status:** [Final](https://example.org)."
 Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n- Draft release notes can contain unpublished edits.`n- Reports previously pending decisions."
 Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n`n~~~text`nRelease status: Draft.`n~~~`n`n## [1.2.2] - 2025-01-01`n`n**Pending**"
+foreach ($line in '**Status:** Planned.', 'This release is not yet published.', 'The package remains a draft.', 'The release is still pending. Details follow.',
+    'Fixed previously incorrect JPEG orientation.', 'Now **preserves** PNG transparency.', 'No longer drops ICC data.',
+    'Previously ignored transparency.', 'Formerly accepted wrong versions.', 'Used to reject palette images.',
+    'The filter fixes a parsing error.', 'Corrected the scan order.', 'Resolved missing profiles.',
+    'Addressed an orientation bug.', 'This removes the old workaround.', 'This fixes handling of text.',
+    'Changed from whole-image buffering.', 'PNG transparency is now retained.', 'This release has not yet been published.') {
+    foreach ($entry in "$title`n`n$line`n`n$added", "$good`n- $line") {
+        Expect-Failure { Assert-ReleaseEntry 'v1.2.3' '1.2.3' $entry }
+    }
+}
+Assert-ReleaseEntry 'v1.2.3' '1.2.3' "$good`n- Reads fixed-size fields.`n`n## 1.2.2 - 2025-01-01`nFixed an old defect."
+
+$framework = '<group targetFramework="net10.0"/>'
+$standard = '<group targetFramework=".NETStandard2.0"/>'
+$dependency = '<dependency id="Other" version="1.0.0"/>'
+function Check-Groups([string]$groups) {
+    $doc = [xml]"<metadata xmlns='http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd'><dependencies>$groups</dependencies></metadata>"
+    Assert-DependencyGroups $doc.DocumentElement
+}
+Check-Groups "$standard$framework"
+foreach ($invalid in '', $standard, $framework, "$standard$standard", "$standard$framework$dependency",
+    "$standard<group targetFramework='net9.0'/>", "$framework<group/>",
+    "$standard<group targetFramework='net10.0'>$dependency</group>",
+    "$framework<group targetFramework='.NETStandard2.0'>$dependency</group>") {
+    Expect-Failure { Check-Groups $invalid }
+}
 $manifest = Get-Content -Raw "$root/keelmatrix.website.json"
 $meta = [pscustomobject]@{ IsPackable = 'true'; PackageId = 'KeelMatrix.ImageMetadataFilter'; RepositoryType = 'git'
     PackageProjectUrl = 'https://github.com/KeelMatrix/ImageMetadataFilter'; RepositoryUrl = 'https://github.com/KeelMatrix/ImageMetadataFilter'

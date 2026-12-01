@@ -23,7 +23,7 @@ internal sealed partial class Operation
 
     private async Task<int> FinishMarker()
     {
-        while (await IO.Available().ConfigureAwait(false))
+        while (await IO.Available())
         {
             int p = IO.Start;
             while (p < IO.End && IO.Buffer[p] == 255) p++;
@@ -31,38 +31,70 @@ internal sealed partial class Operation
             IO.Start = p;
             if (p < IO.End) return IO.Buffer[IO.Start++];
         }
+        Location = IO.Position;
         throw new Refusal(MalformedContainer);
     }
 
     // Consume ordinary entropy and complete stuffed pairs in bulk. Carry a split fill run as a count.
     private async Task<int> Entropy()
     {
-        while (await IO.Available().ConfigureAwait(false))
+        fill = 0;
+        while (await IO.Available())
         {
-            int p = IO.Start;
-            while (p < IO.End)
+            if (fill != 0)
             {
-                int ff = Array.IndexOf(IO.Buffer, (byte)255, p, IO.End - p);
-                if (ff < 0) { p = IO.End; break; }
-                if (ff + 1 < IO.End && IO.Buffer[ff + 1] == 0) { p = ff + 2; continue; }
+                // A prefix can span any number of reads. Hold it until its code
+                // determines whether the marker belongs to this scan or the next segment.
+                while (IO.Start < IO.End && IO.Buffer[IO.Start] == 255) { IO.Start++; fill++; }
+                if (IO.Start == IO.End) continue;
+                int code = IO.Buffer[IO.Start++];
+                if (code == 0) Require(fill == 1);
+                else if (code is >= 0xd0 and <= 0xd7) Restart(code);
+                else return code;
+                await WriteMarker(code, fill).ConfigureAwait(false);
+                fill = 0;
+                continue;
+            }
+
+            int end = Math.Min(IO.End, IO.Start + IO.WriteRoom);
+            int p = IO.Start;
+            while (p < end)
+            {
+                int ff = Array.IndexOf(IO.Buffer, (byte)255, p, end - p);
+                if (ff < 0) { p = end; break; }
+                if (ff + 1 < end)
+                {
+                    int code = IO.Buffer[ff + 1];
+                    if (code == 0) { p = ff + 2; continue; }
+                    if (code is >= 0xd0 and <= 0xd7)
+                    {
+                        Location = IO.Position + ff - IO.Start;
+                        Restart(code);
+                        p = ff + 2;
+                        continue;
+                    }
+                }
                 p = ff;
                 break;
             }
             await IO.Write(IO.Buffer, IO.Start, p - IO.Start).ConfigureAwait(false);
             IO.Start = p;
-            if (p == IO.End) continue;
-            int code = await Marker().ConfigureAwait(false);
-            if (code == 0) Require(fill == 1);
-            else if (code is >= 0xd0 and <= 0xd7)
+            if (p < end)
             {
-                CountContainer();
-                Require(jpeg.RestartInterval > 0 && code == 0xd0 + nextRestart);
-                nextRestart = (nextRestart + 1) & 7;
+                Location = IO.Position;
+                IO.Start++;
+                fill = 1;
             }
-            else return code;
-            await WriteMarker(code, fill).ConfigureAwait(false);
         }
+        Location = IO.Position;
         throw new Refusal(MalformedContainer);
+    }
+
+    private void Restart(int code)
+    {
+        CountContainer();
+        Require(jpeg.RestartInterval > 0 && code == 0xd0 + nextRestart);
+        nextRestart = (nextRestart + 1) & 7;
     }
 
     private async Task WriteMarker(int code, long prefix)
@@ -166,6 +198,8 @@ internal sealed partial class Operation
                 return data.Length;
             case 0xee when Prefix(data, "Adobe"):
                 Require(!adobe && data.Length == 12);
+                Require(U16(data, 5) is 100 or 101 && U16(data, 7) is 0 or 0x8000 &&
+                    U16(data, 9) == 0, UnsupportedFeature);
                 adobe = true;
                 adobeTransform = data[11];
                 Require(adobeTransform <= 1, UnsupportedFeature);

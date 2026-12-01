@@ -23,7 +23,7 @@ internal sealed partial class Operation(Stream input, Stream output, ImageFilter
     {
         try
         {
-            if (!await IO.Available().ConfigureAwait(false)) throw new Refusal(UnsupportedFormat);
+            if (!await IO.Available()) throw new Refusal(UnsupportedFormat);
             int first = IO.Buffer[IO.Start++];
             byte[] magic;
             if (first == PngMagic[0]) { Format = ImageFilterFormat.Png; magic = PngMagic; }
@@ -42,11 +42,16 @@ internal sealed partial class Operation(Stream input, Stream output, ImageFilter
             if (Format == ImageFilterFormat.Jpeg) await Jpeg().ConfigureAwait(false);
             else await Png().ConfigureAwait(false);
             Location = IO.Position;
-            Require(!await IO.Available().ConfigureAwait(false));
+            Require(!await IO.Available());
             await IO.Drain().ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             return new(this, None);
         }
-        catch (Refusal refusal) { return new(this, refusal.Failure); }
+        catch (Refusal refusal)
+        {
+            if (refusal.Failure == InputLimitExceeded) Location = options.MaxInputBytes;
+            return new(this, refusal.Failure);
+        }
     }
 
     internal static void Require(bool condition, ImageFilterFailure failure = MalformedContainer)
@@ -61,7 +66,7 @@ internal sealed partial class Operation(Stream input, Stream output, ImageFilter
     private async Task CheckInputRoom(int length)
     {
         if (length <= options.MaxInputBytes - IO.Position) return;
-        while (await IO.Available().ConfigureAwait(false)) IO.Start = IO.End;
+        while (await IO.Available()) IO.Start = IO.End;
         throw new Refusal(MalformedContainer);
     }
 
