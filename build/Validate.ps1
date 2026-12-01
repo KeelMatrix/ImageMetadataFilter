@@ -25,7 +25,7 @@ try {
     Assert-Classification $manifest $properties
     Assert-RepositoryIgnores $root
     $version = ($properties | Where-Object IsPackable -eq 'true').Version
-    if ($ReleaseTag) {
+    if ($PSBoundParameters.ContainsKey('ReleaseTag')) {
         if ($DevelopmentPackage) { throw 'Release validation requires the complete package.' }
         Assert-ReleaseEntry $ReleaseTag $version (Get-Content -Raw CHANGELOG.md)
     }
