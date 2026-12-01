@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/KeelMatrix.ImageMetadataFilter/KeelMatrix.ImageMetadataFilter.csproj" />
+  <Project Path="tests/KeelMatrix.ImageMetadataFilter.Tests/KeelMatrix.ImageMetadataFilter.Tests.csproj" />
+</Solution>

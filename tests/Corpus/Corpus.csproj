@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net481</TargetFramework><OutputType>Exe</OutputType><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Drawing" />
+    <PackageReference Include="KeelMatrix.ImageMetadataFilter" Version="[0.1.0]" />
+  </ItemGroup>
+</Project>

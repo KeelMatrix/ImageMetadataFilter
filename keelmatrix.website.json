@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "packages": {
+    "KeelMatrix.ImageMetadataFilter": {
+      "visibility": "public-product",
+      "role": "primary"
+    }
+  }
+}

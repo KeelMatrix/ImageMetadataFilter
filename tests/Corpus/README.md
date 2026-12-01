@@ -1,0 +1,5 @@
+# Photo qualification
+
+Use the TensorFlow flower_photos archive linked by the [image loading tutorial](https://www.tensorflow.org/tutorials/load_data/images). Its LICENSE.txt identifies the photographer and Flickr source for each image under CC BY 2.0. The preparation script verifies the archive digest, selects 125 distinct credited photos, retains 100 original JPEGs, and converts 25 other photographs to ordinary RGB or indexed PNG with removable text. Keep credits.tsv with local copies. No corpus photos ship with the library.
+
+Run `python photos.py WORK --archive flower_photos.tgz` with Python 3.11+ and Pillow. Restore the Corpus project against the candidate NuGet package, then run it on Windows with arguments `WORK/input WORK/output`. Start with an empty output directory. It records each outcome, checks successful inputs with the Windows GDI+ decoder and writes only successful outputs. Run `python photos.py WORK` for independent Pillow RGBA comparisons and retained JPEG scan/table or PNG chunk hashes. Review refusals and the number of outputs alongside hashes.tsv. These checks measure this corpus and these decoders only.

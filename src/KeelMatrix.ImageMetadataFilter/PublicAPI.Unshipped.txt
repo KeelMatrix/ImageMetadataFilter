@@ -1,0 +1,57 @@
+#nullable enable
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.AmbiguousPresentation = 4 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.ContainerLimitExceeded = 7 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.InputLimitExceeded = 5 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.MalformedContainer = 3 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.MetadataLimitExceeded = 6 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.None = 0 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.UnsupportedFeature = 2 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFailure.UnsupportedFormat = 1 -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterFormat
+KeelMatrix.ImageMetadataFilter.ImageFilterFormat.Jpeg = 1 -> KeelMatrix.ImageMetadataFilter.ImageFilterFormat
+KeelMatrix.ImageMetadataFilter.ImageFilterFormat.Png = 2 -> KeelMatrix.ImageMetadataFilter.ImageFilterFormat
+KeelMatrix.ImageMetadataFilter.ImageFilterFormat.Unknown = 0 -> KeelMatrix.ImageMetadataFilter.ImageFilterFormat
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.ImageFilterOptions(long maxInputBytes = 268435456, int maxMetadataCarrierBytes = 8388608, long maxTotalMetadataBytes = 16777216, int maxIccProfileBytes = 8388608, int maxContainerCount = 10000, int maxExifDirectoryEntries = 4096, int maxXmpCarrierBytes = 262144, long maxXmpCharacters = 262144, int maxXmpDepth = 64, int maxXmpNodesAndAttributes = 10000) -> void
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxContainerCount.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxExifDirectoryEntries.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxIccProfileBytes.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxInputBytes.get -> long
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxMetadataCarrierBytes.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxTotalMetadataBytes.get -> long
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxXmpCarrierBytes.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxXmpCharacters.get -> long
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxXmpDepth.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterOptions.MaxXmpNodesAndAttributes.get -> int
+KeelMatrix.ImageMetadataFilter.ImageFilterResult
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.Failure.get -> KeelMatrix.ImageMetadataFilter.ImageFilterFailure
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.FailureOffset.get -> long?
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.Format.get -> KeelMatrix.ImageMetadataFilter.ImageFilterFormat
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.InputBytesConsumed.get -> long
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.Orientation.get -> byte?
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.OutputBytesWritten.get -> long
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.PreservedFields.get -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.RemovedMetadata.get -> KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts!
+KeelMatrix.ImageMetadataFilter.ImageFilterResult.Succeeded.get -> bool
+KeelMatrix.ImageMetadataFilter.ImageMetadataFilter
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.ExifContainers.get -> int
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.JfifThumbnails.get -> int
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.JpegComments.get -> int
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.PngTextChunks.get -> int
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.PngTimeChunks.get -> int
+KeelMatrix.ImageMetadataFilter.ImageMetadataRemovalCounts.XmpPackets.get -> int
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifColorSpace = 4 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifGamma = 8 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifInteropIndex = 16 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifResolutionUnit = 128 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifXResolution = 32 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifYCbCrPositioning = 256 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.ExifYResolution = 64 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.IccProfile = 2 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.None = 0 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+KeelMatrix.ImageMetadataFilter.ImagePresentationFields.Orientation = 1 -> KeelMatrix.ImageMetadataFilter.ImagePresentationFields
+static KeelMatrix.ImageMetadataFilter.ImageMetadataFilter.Filter(System.IO.Stream! input, System.IO.Stream! output, KeelMatrix.ImageMetadataFilter.ImageFilterOptions? options = null) -> KeelMatrix.ImageMetadataFilter.ImageFilterResult!
+static KeelMatrix.ImageMetadataFilter.ImageMetadataFilter.FilterAsync(System.IO.Stream! input, System.IO.Stream! output, KeelMatrix.ImageMetadataFilter.ImageFilterOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<KeelMatrix.ImageMetadataFilter.ImageFilterResult!>!

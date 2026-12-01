@@ -1,0 +1,39 @@
+name: Publish release package
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Validate release tag, package, symbols and consumers
+        shell: pwsh
+        run: ./build/Validate.ps1 -ReleaseTag $env:GITHUB_REF_NAME
+      - name: Authenticate to NuGet
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: dmitriyzen
+      - name: Publish the verified package and accompanying symbols
+        shell: pwsh
+        env:
+          NUGET_TEMPORARY_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          dotnet nuget push "artifacts/packages/KeelMatrix.ImageMetadataFilter.$version.nupkg" --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_TEMPORARY_KEY

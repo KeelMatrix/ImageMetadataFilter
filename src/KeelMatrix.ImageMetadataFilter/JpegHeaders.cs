@@ -1,0 +1,120 @@
+using static KeelMatrix.ImageMetadataFilter.Operation;
+using static KeelMatrix.ImageMetadataFilter.ImageFilterFailure;
+
+namespace KeelMatrix.ImageMetadataFilter;
+
+internal sealed class JpegHeaders
+{
+    private readonly Dictionary<byte, Component> components = new();
+    private readonly bool[] quant = new bool[4], wide = new bool[4];
+    private readonly bool[,] huffman = new bool[2, 4];
+    private bool progressive;
+    internal int Components => components.Count;
+    internal int RestartInterval { get; private set; }
+    internal bool Complete => components.Count > 0 && components.Values.All(c => c.Bits[0] >= 0);
+    private sealed class Component(int table, int samples)
+    {
+        internal readonly int Table = table, Samples = samples;
+        internal readonly int[] Bits = Enumerable.Repeat(-1, 64).ToArray();
+    }
+
+    internal void Header(int code, byte[] d)
+    {
+        if (code == 0xdd)
+        {
+            Require(d.Length == 2);
+            RestartInterval = d[0] * 256 + d[1];
+        }
+        else if (code == 0xdb) Quantization(d);
+        else if (code == 0xc4) Huffman(d);
+        else
+        {
+            Require(components.Count == 0 && d.Length >= 6);
+            Require(d[0] == 8 && (d[1] | d[2]) != 0 && d[5] is 1 or 3, UnsupportedFeature);
+            Require((d[3] | d[4]) != 0 && d.Length == 6 + 3 * d[5]);
+            progressive = code == 0xc2;
+            for (int p = 6; p < d.Length; p += 3)
+            {
+                int h = d[p + 1] >> 4, v = d[p + 1] & 15;
+                Require(h is >= 1 and <= 4 && v is >= 1 and <= 4 && d[p + 2] <= 3 && !components.ContainsKey(d[p]));
+                components.Add(d[p], new(d[p + 2], h * v));
+            }
+        }
+    }
+
+    private void Quantization(byte[] d)
+    {
+        Require(d.Length > 0);
+        for (int p = 0; p < d.Length;)
+        {
+            int spec = d[p++], table = spec & 15, precision = spec >> 4;
+            Require(table < 4 && precision <= 1 && d.Length - p >= 64 * (precision + 1));
+            quant[table] = true;
+            wide[table] = precision == 1;
+            for (int i = 0; i < 64; i++)
+            {
+                int value = d[p++];
+                if (precision == 1) value = value * 256 + d[p++];
+                Require(value > 0);
+            }
+        }
+    }
+
+    private void Huffman(byte[] d)
+    {
+        Require(d.Length > 0);
+        for (int p = 0; p < d.Length;)
+        {
+            Require(d.Length - p >= 17);
+            int spec = d[p++], cls = spec >> 4, table = spec & 15;
+            Require(cls < 2 && table < 4);
+            int count = 0, available = 1;
+            for (int i = 0; i < 16; i++)
+            {
+                int n = d[p++];
+                available = 2 * available - n;
+                Require(available > 0);
+                count += n;
+            }
+            Require(count is >= 1 and <= 256 && count <= d.Length - p);
+            for (int i = 0; i < count; i++)
+            {
+                int symbol = d[p++];
+                Require(cls == 0 ? symbol <= 11 : (symbol & 15) <= 10);
+            }
+            huffman[cls, table] = true;
+        }
+    }
+
+    internal void Scan(byte[] d)
+    {
+        Require(d.Length >= 6 && d[0] >= 1 && d[0] <= components.Count && d.Length == 4 + 2 * d[0]);
+        int first = d[d.Length - 3], last = d[d.Length - 2], approx = d[d.Length - 1];
+        int high = approx >> 4, low = approx & 15;
+        if (progressive)
+        {
+            Require(first <= last && last <= 63 && (first == 0 ? last == 0 : d[0] == 1));
+            Require(high <= 13 && low <= 13 && (high == 0 || high == low + 1));
+        }
+        else Require(first == 0 && last == 63 && approx == 0);
+        int samples = 0;
+        var seen = new HashSet<byte>();
+        for (int p = 1; p <= d[0] * 2; p += 2)
+        {
+            Require(components.TryGetValue(d[p], out var c) && seen.Add(d[p]));
+            Require(quant[c!.Table] && (progressive || !wide[c.Table]));
+            samples += c.Samples;
+            int dc = d[p + 1] >> 4, ac = d[p + 1] & 15;
+            Require(dc <= (progressive ? 3 : 1) && ac <= (progressive ? 3 : 1));
+            if (!progressive || first == 0 && high == 0) Require(huffman[0, dc]);
+            if (!progressive || first > 0) Require(huffman[1, ac]);
+            if (progressive) Require(first == 0 ? ac == 0 : dc == 0 && c.Bits[0] >= 0);
+            for (int k = first; k <= last; k++)
+            {
+                Require(high == 0 ? c.Bits[k] < 0 : c.Bits[k] == high);
+                c.Bits[k] = low;
+            }
+        }
+        Require(d[0] == 1 || samples <= 10);
+    }
+}
