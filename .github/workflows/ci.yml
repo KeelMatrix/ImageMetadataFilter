@@ -1,5 +1,9 @@
 name: Package validation
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,4 +28,4 @@ jobs:
           global-json-file: global.json
       - name: Validate library and clean consumers
         shell: pwsh
-        run: ./build/Validate.ps1 -DevelopmentPackage -MeasureResources:($IsLinux)
+        run: ./build/Validate.ps1 -MeasureResources:($IsLinux)
