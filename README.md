@@ -1,8 +1,16 @@
 # KeelMatrix.ImageMetadataFilter
 
+![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)
+
 Remove descriptive metadata from supported still JPEG and PNG uploads in .NET. The filter reads and writes caller-owned streams, keeps compressed image data intact and rebuilds only selected presentation metadata. It can refuse an image. **Publish only after success. Discard the destination after refusal, cancellation or an I/O error.** Retained ICC color profiles and visible pixels can still identify people.
 
-## Install
+> [!IMPORTANT]
+> This project is currently under active development and has not yet
+> been released. The NuGet package is not available at this time.
+> Installation instructions are provided in anticipation of the first
+> public release.
+
+## Installation (Coming Soon)
 
 ```sh
 dotnet add package KeelMatrix.ImageMetadataFilter --version 0.1.0

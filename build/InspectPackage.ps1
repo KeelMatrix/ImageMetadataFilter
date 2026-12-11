@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Feed, [Parameter(Mandatory)][string]$Version, [switch]$DevelopmentPackage)
+param([Parameter(Mandatory)][string]$Feed, [Parameter(Mandatory)][string]$Version, [switch]$DevelopmentPackage, [switch]$ForRelease)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/RepositoryChecks.ps1"
 $id = 'KeelMatrix.ImageMetadataFilter'
@@ -67,6 +67,10 @@ foreach ($ext in @('nupkg','snupkg')) {
         $props = ([xml](Get-Content -Raw $projectFile)).Project.PropertyGroup
         if ($meta.description -cne $props.Description -or $meta.tags -cne $props.PackageTags.Replace(';',' ')) { throw 'Packed discovery metadata differs.' }
         Assert-DependencyGroups $meta
+        if ($ForRelease) {
+            $reader = [IO.StreamReader]::new($archive.GetEntry($meta.readme).Open())
+            try { Assert-ReleaseReadme $reader.ReadToEnd() 'Packed README.md' } finally { $reader.Dispose() }
+        }
         foreach ($pair in @(@('README.md',"src/$id/README.md"),@('LICENSE','LICENSE'))) {
             if ((Get-Hash $archive.GetEntry($pair[0]).Open()) -ne (Get-FileHash "$root/$($pair[1])").Hash) { throw "Packed $($pair[0]) differs." }
         }

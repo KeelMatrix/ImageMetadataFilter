@@ -38,6 +38,23 @@ function Assert-DependencyGroups([System.Xml.XmlElement]$metadata) {
     if (Compare-Object @('.NETStandard2.0','net10.0') $targets -CaseSensitive) { throw 'Unexpected dependency framework groups.' }
 }
 
+function Assert-ReleaseReadme([string]$markdown, [string]$source, [switch]$RequireInstallHeading) {
+    # Markdown block quotes can wrap across lines in either checkout line-ending style.
+    $text = ($markdown -replace '(?m)^\s*>[ \t]?', ' ') -replace '\s+', ' '
+    if ($text -match 'This project is currently under active development and has not yet been released\.|The NuGet package is not available at this time\.' -or
+        $markdown -match 'img\.shields\.io/badge/Status-Unreleased-yellow|!\[Status: Unreleased\]' -or
+        $markdown -match '(?im)^ {0,3}##[ \t]+Installation \(Coming Soon\)[ \t#]*\r?$') {
+        throw "$source contains a first-release README marker."
+    }
+    if ($RequireInstallHeading) {
+        foreach ($block in (ConvertFrom-Markdown -InputObject $markdown).Tokens) {
+            if ($block -is [Markdig.Syntax.HeadingBlock] -and $block.Level -eq 2 -and
+                $markdown.Substring($block.Span.Start, $block.Span.Length).Trim() -ceq '## Install') { return }
+        }
+        throw "$source requires an Install heading."
+    }
+}
+
 # Read visible sentences and hard-separated lines, including those in list items.
 function Get-ChangelogLines($block) {
     if ($block -is [Markdig.Syntax.ContainerBlock]) {

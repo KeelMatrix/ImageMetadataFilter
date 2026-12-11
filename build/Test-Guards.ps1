@@ -136,7 +136,6 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot prepare generated-file check.' }
     Copy-Item "$root/.gitignore" "$dir/.gitignore"
     Assert-RepositoryIgnores $dir
-    & "$PSScriptRoot/Test-ReleaseInvocation.ps1" -FixtureRoot $dir
     (Get-Content "$dir/.gitignore") | Where-Object { $_ -ne '*.suo' } | Set-Content "$dir/.gitignore"
     Expect-Failure { Assert-RepositoryIgnores $dir }
 } finally {

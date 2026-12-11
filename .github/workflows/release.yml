@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Validate release tag, package, symbols and consumers
+      - name: Validate release tag, changelog, READMEs, package, symbols and consumers
         shell: pwsh
         run: ./build/Validate.ps1 -ReleaseTag $env:GITHUB_REF_NAME
       - name: Authenticate to NuGet

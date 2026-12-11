@@ -25,9 +25,11 @@ try {
     Assert-Classification $manifest $properties
     Assert-RepositoryIgnores $root
     $version = ($properties | Where-Object IsPackable -eq 'true').Version
-    if ($PSBoundParameters.ContainsKey('ReleaseTag')) {
+    $forRelease = $PSBoundParameters.ContainsKey('ReleaseTag')
+    if ($forRelease) {
         if ($DevelopmentPackage) { throw 'Release validation requires the complete package.' }
         Assert-ReleaseEntry $ReleaseTag $version (Get-Content -Raw CHANGELOG.md)
+        Assert-ReleaseReadme (Get-Content -Raw README.md) 'Root README.md' -RequireInstallHeading
     }
     & "$PSScriptRoot/Test-Guards.ps1" -ScratchRoot $ScratchRoot
     # Isolate source builds from unrelated local feeds that may have populated the user's global cache.
@@ -47,6 +49,7 @@ try {
     $packArgs = @()
     if ($DevelopmentPackage -and !(Test-Path -LiteralPath "$root/icon.png")) { $packArgs += '-p:PackageIcon=' }
     dotnet pack $project -c Release --no-build --no-restore -p:ContinuousIntegrationBuild=true -o $feed @packArgs
-    & "$PSScriptRoot/InspectPackage.ps1" -Feed $feed -Version $version -DevelopmentPackage:($packArgs.Count -gt 0)
+    & "$PSScriptRoot/InspectPackage.ps1" -Feed $feed -Version $version -DevelopmentPackage:($packArgs.Count -gt 0) -ForRelease:$forRelease
+    & "$PSScriptRoot/Test-ReleaseInvocation.ps1" -ScratchRoot $ScratchRoot -Feed $feed -Version $version -DevelopmentPackage:($packArgs.Count -gt 0)
     & "$PSScriptRoot/Test-Consumers.ps1" -Feed $feed -ScratchRoot $ScratchRoot -MeasureResources:$MeasureResources
 } finally { Pop-Location }
