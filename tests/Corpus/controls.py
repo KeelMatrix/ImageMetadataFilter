@@ -69,6 +69,10 @@ def negative(work):
         original = records["progressive.jpg" if name.startswith("between") else "base.jpg"]
         require(sample["pillow_output"] == original["pillow_input"] and
                 sample["actual"]["gdi_output"] == original["actual"]["gdi_input"], "Codec pixels changed")
+    for name in ("fill-Distributed.jpg", "fill-Split.jpg", "split-eoi.jpg"):
+        sample, original = records[name], records["fill-End.jpg"]
+        require(sample["pillow_output"] == original["pillow_input"] and
+                sample["actual"]["gdi_output"] == original["actual"]["gdi_input"], "Restart pixels changed")
     outputs = work / "output"
     outcomes = work / "outcomes.tsv"
 

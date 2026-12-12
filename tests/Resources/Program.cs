@@ -8,59 +8,28 @@ const int MiB = 1024 * 1024;
 if (args is [var directory, "--samples", var destination])
 {
     Directory.CreateDirectory(destination);
+    foreach (FillPlacement placement in Enum.GetValues<FillPlacement>())
+        File.WriteAllBytes(Path.Combine(destination, $"fill-{placement}.jpg"), RestartImages.Gray(MiB, placement));
+    File.WriteAllBytes(Path.Combine(destination, "split-eoi.jpg"), RestartImages.Gray(MiB + 1, FillPlacement.Split));
     foreach (var (name, data) in CodecImages.Series(directory, MiB))
         File.WriteAllBytes(Path.Combine(destination, name + ".jpg"), data);
     return;
 }
+JpegChecks.Restarts();
+if (args is ["--restarts"]) return;
 var fixture = args.Single();
 var png = File.ReadAllBytes(Path.Combine(fixture, "rgb.png"));
 var jpeg = File.ReadAllBytes(Path.Combine(fixture, "base.jpg"));
 Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription} {RuntimeInformation.ProcessArchitecture}");
-var firstAllocation = new Dictionary<(string, bool), long>();
+var checks = new JpegChecks();
 foreach (int size in new[] { 1, 10, 50, 200 })
 {
     foreach (var (name, data) in CodecImages.Series(fixture, size * MiB))
-        CheckHeaders(name, data, ImageFilterFailure.None);
+        checks.Check(name, data, ImageFilterFailure.None);
 }
 foreach (int containers in new[] { 9999, 10000, 10001 })
-    CheckHeaders($"containers-{containers}", CodecImages.AtLimit(fixture, containers),
+    checks.Check($"containers-{containers}", CodecImages.AtLimit(fixture, containers),
         containers > 10000 ? ImageFilterFailure.ContainerLimitExceeded : ImageFilterFailure.None);
-
-void CheckHeaders(string name, byte[] data, ImageFilterFailure expected)
-{
-    foreach (bool deferred in new[] { false, true })
-    {
-        // Same-thread completion keeps both sides of every suspension in the measurement.
-        for (int round = 0; round < 2; round++)
-        {
-            using Stream input = deferred ? new DeferredStream(data, 4096) : new MemoryStream(data, false);
-            using var output = new ComparingStream(data, deferred);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            ImageFilterResult result;
-            if (input is DeferredStream reader)
-            {
-                var task = ImageMetadataFilter.FilterAsync(reader, output);
-                while (!task.IsCompleted)
-                    if (!reader.Complete() && !output.Complete()) throw new InvalidOperationException("Expected pending I/O.");
-                result = task.GetAwaiter().GetResult();
-                if (!reader.Started || !output.Started) throw new InvalidOperationException("Missing pending I/O.");
-            }
-            else result = ImageMetadataFilter.Filter(input, output);
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            if (result.Failure != expected || result.Format != ImageFilterFormat.Jpeg ||
-                result.PreservedFields != ImagePresentationFields.None || result.Orientation != null ||
-                result.OutputBytesWritten != output.Compared || result.InputBytesConsumed != data.Length ||
-                (result.Succeeded && (output.Compared != data.Length || result.FailureOffset != null)))
-                throw new InvalidDataException($"{name}: {result.Failure}, read {result.InputBytesConsumed}, wrote {output.Compared}");
-            if (round == 0) continue;
-            Console.WriteLine($"JPEG {name} deferred={deferred} bytes={data.Length} sha256={Convert.ToHexString(SHA256.HashData(data))} allocated={allocated} consumed={result.InputBytesConsumed} result={result.Failure} compared={output.Compared}");
-            firstAllocation.TryAdd((name, deferred), allocated);
-            // Allow runtime noise, but catch growth even well below the absolute ceiling.
-            if (allocated > MiB || allocated > firstAllocation[(name, deferred)] + 16384)
-                throw new InvalidOperationException("Codec-header allocation growth or ceiling exceeded.");
-        }
-    }
-}
 
 // The generated payload series exercises framing without decoding pixels.
 foreach (int size in new[] { 1, 10, 50, 200 })
@@ -213,71 +182,5 @@ static class CrcTable
             table[i] = v;
         }
         return table;
-    }
-}
-
-class DeferredStream(byte[]? source, int blockSize, int outputSize = 0) : Stream
-{
-    private readonly TaskCompletionSource<int>[] completions = Enumerable.Range(0, (source?.Length ?? outputSize) / blockSize + 3)
-        .Select(_ => new TaskCompletionSource<int>()).ToArray();
-    private int operation, position, pendingSize;
-    internal bool Started => operation != 0;
-    private TaskCompletionSource<int>? pending;
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
-    {
-        int size = Math.Min(source!.Length - position, Math.Min(count, blockSize));
-        Array.Copy(source, position, buffer, offset, size);
-        position += size;
-        return Begin(size);
-    }
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token) => Begin(count);
-    private Task<int> Begin(int count)
-    {
-        pendingSize = count;
-        pending = completions[operation++];
-        return pending.Task;
-    }
-    internal bool Complete()
-    {
-        var completion = pending;
-        if (completion == null) return false;
-        pending = null;
-        completion.SetResult(pendingSize);
-        return true;
-    }
-    public override bool CanRead => source != null;
-    public override bool CanWrite => source == null;
-    public override bool CanSeek => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-    public override void Flush() => throw new NotSupportedException();
-    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-}
-
-sealed class ComparingStream(byte[] expected, bool deferred) : DeferredStream(null, 65536, deferred ? expected.Length : 0)
-{
-    internal int Compared { get; private set; }
-
-    private void Compare(byte[] buffer, int offset, int count)
-    {
-        if (!buffer.AsSpan(offset, count).SequenceEqual(expected.AsSpan(Compared, count)))
-            throw new InvalidDataException("JPEG byte difference.");
-        Compared += count;
-    }
-
-    public override void Write(byte[] buffer, int offset, int count)
-    {
-        if (deferred) throw new InvalidOperationException("Synchronous output.");
-        Compare(buffer, offset, count);
-    }
-
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token)
-    {
-        if (!deferred) throw new InvalidOperationException("Asynchronous output.");
-        Compare(buffer, offset, count);
-        return base.WriteAsync(buffer, offset, count, token);
     }
 }

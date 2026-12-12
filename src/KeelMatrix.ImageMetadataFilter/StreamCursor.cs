@@ -96,16 +96,6 @@ internal sealed class StreamCursor(Stream input, Stream output, long limit, bool
         }
     }
 
-    internal async Task Fill(byte value, long count)
-    {
-        while (count > 0)
-        {
-            int take = (int)Math.Min(count, WriteRoom);
-            await FillBlock(value, take).ConfigureAwait(false);
-            count -= take;
-        }
-    }
-
     internal Task FillBlock(byte value, int count)
     {
         token.ThrowIfCancellationRequested();

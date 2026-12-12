@@ -36,4 +36,4 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r tests/Corpus/requirements-windows.txt
       - name: Validate library and clean consumers
         shell: pwsh
-        run: ./build/Validate.ps1 -MeasureResources:($IsLinux)
+        run: ./build/Validate.ps1 -MeasureResources:($IsLinux -or $IsWindows)

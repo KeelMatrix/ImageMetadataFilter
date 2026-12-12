@@ -14,11 +14,11 @@ Add a small synthetic regression for behavior changes and update the repository 
 
 From the repository root, run `dotnet test -c Release` for behavior changes. Run `pwsh ./build/Validate.ps1 -DevelopmentPackage` to build, inspect and install the package locally, including in a checkout without the release icon. The normal shipping path, `pwsh ./build/Validate.ps1`, requires the root package icon. For the allocation and memory checks, add `-MeasureResources`.
 
-GitHub runs shipping validation for pushes to `main` and pull requests targeting `main`. Each Windows, Ubuntu and Intel macOS job builds the package and tests it from a clean install. Ubuntu also runs the allocation and memory checks. Maintainers can run the same matrix manually.
+GitHub runs shipping validation for pushes to `main` and pull requests targeting `main`. Each Windows, Ubuntu and Intel macOS job builds the package and tests it from a clean install. Windows and Ubuntu also run the allocation and memory checks. Maintainers can run the same matrix manually.
 
 On Windows, the validator compares GDI+ and Pillow pixels before and after filtering, checks exact retained bytes and metadata, and tests deliberate corruptions against the checker. The inputs include the [synthetic fixtures](tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md), JPEG codec headers and expected refusals. To test a specific package on 200 credited photographs, follow [Photo qualification](tests/Corpus/README.md).
 
-The resource checks run a warmed 1, 10, 50 and 200 MiB series. JPEG cases vary table density, values, restart intervals and placement across scans. They compare each output byte and measure synchronous calls and pending reads and writes. The 1 MiB allocation ceiling excludes caller buffers and completion objects. The separate metadata test samples live managed memory.
+The resource checks run a warmed 1, 10, 50 and 200 MiB series. JPEG cases vary table density, values, restart intervals and placement across scans. The restart checks on .NET 10 and Windows .NET Framework 4.8.1 compare equal-length images with fill at the end, spread across restart markers or aligned to split markers and stuffed pairs. They compare each output byte and measure synchronous calls and pending 4 or 64 KiB reads with pending 64 KiB writes. The 1 MiB allocation ceiling excludes caller buffers and completion objects. The separate metadata test samples live managed memory.
 
 Keep the root README's unreleased badge, notice and coming-soon installation heading during development and first-release review. The package embeds the README beside the library project.
 

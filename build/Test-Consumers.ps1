@@ -36,10 +36,13 @@ try {
                 python -B "$tools/controls.py" corpus
             } elseif ($name -eq 'Resources') {
                 if ($IsWindows) {
-                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -- $fixtures --samples headers
+                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -f net10.0 -- $fixtures --samples headers
                 }
                 if ($MeasureResources) {
-                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -- $fixtures
+                    if ($IsWindows) {
+                        dotnet run --project "$name/$name.csproj" -c Release --no-restore -f net481
+                    }
+                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -f net10.0 -- $fixtures
                 }
             }
         }

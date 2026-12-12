@@ -44,14 +44,14 @@ Keep `checks.json` with the reports and package hash. It records each outcome, b
 
 ## Repeat the synthetic checks separately
 
-Use a new work directory from the package selection step. These commands also test rejection of missing outputs, changed fields, forbidden metadata, damaged retained bytes and false reports. Only run these controls on the disposable synthetic set.
+Use a new work directory from the package selection step. These commands also test rejection of missing outputs, changed fields, forbidden metadata, damaged retained bytes and false reports. Only run these controls on the disposable synthetic set. Both decoders compare the grayscale JPEG samples with different fill positions against the same image with all extra fill before the end marker.
 
 ```powershell
 $fixtures = './tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures'
 $resources = './tests/Resources/Resources.csproj'
 dotnet restore $resources "-p:Version=$version" --source $feed --packages "$work/packages" `
     --configfile ./NuGet.config --lock-file-path "$work/resources.lock.json"
-dotnet run --project $resources -c Release --no-restore "-p:Version=$version" -- $fixtures --samples "$work/headers"
+dotnet run --project $resources -c Release -f net10.0 --no-restore "-p:Version=$version" -- $fixtures --samples "$work/headers"
 python -B ./tests/Corpus/controls.py $work --fixtures $fixtures --headers "$work/headers"
 dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- $work
 python -B ./tests/Corpus/photos.py $work
