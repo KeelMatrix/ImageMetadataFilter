@@ -30,6 +30,8 @@ Invoke-WebRequest https://storage.googleapis.com/download.tensorflow.org/example
 python -B ./tests/Corpus/photos.py $work --archive $archive
 ```
 
+Before running the consumer, inspect `expectations.tsv`. Preparation reads each input independently and records its SHA-256, expected outcome and reason. JPEG and PNG framing, carrier placement, presentation fields and conflicts determine eligibility. A refusal needs an identified rule. An unclassified reader error stops preparation. Keep every selected input, including refusals.
+
 ## Run the checker
 
 ```powershell
@@ -38,13 +40,15 @@ python -B ./tests/Corpus/photos.py $work
 Get-Content "$work/outcomes.tsv"
 ```
 
-Preparation records each source hash and expected outcome in `expectations.tsv` before filtering. All 200 photographs should succeed. The synthetic cases in Windows validation also cover two predeclared refusals with reasons. Any unexpected result, missing or extra file, duplicate report row or output for a refusal fails validation.
+The checker classifies the originals again when reconciling `outcomes.tsv`. Changed source bytes, incorrect predictions, unexpected results, missing or extra files, duplicate rows and output for a refusal fail validation. Keep both reports, `credits.tsv`, `checks.json`, the source commit and the package hash together.
 
-Keep `checks.json` with the reports and package hash. It records each outcome, both decoders' input and output pixel hashes, retained byte hash, fields, removal counts and preservation flags. Compare each decoder with itself. GDI+ and Pillow use different pixel layouts. The independent reader checks JPEG markers and scans, PNG chunks and CRCs, JFIF thumbnail removal, XMP orientation and all eight EXIF fields including exact rational pairs. It checks the reconstructed tag set, directory links and fixed versions. These comparisons do not establish identical rendering in every color-managed viewer.
+For each success, `checks.json` includes both decoders' input and output pixel hashes, retained byte hashes, carrier counts, tags, fields, removals and preservation flags. Compare each decoder with itself. GDI+ and Pillow use different pixel layouts. The independent reader checks JPEG markers and scans, PNG chunks and CRCs, JFIF thumbnail removal, XMP orientation and all eight EXIF fields including exact rational pairs. It checks the reconstructed tag set, directory links and fixed versions. Use this checker only on the trusted qualification inputs. These comparisons do not establish identical rendering in every color-managed viewer.
 
 ## Repeat the synthetic checks separately
 
-Use a new work directory from the package selection step. These commands also test rejection of missing outputs, changed fields, forbidden metadata, damaged retained bytes and false reports. Only run these controls on the disposable synthetic set. Both decoders compare the grayscale JPEG samples with different fill positions against the same image with all extra fill before the end marker.
+Use a new work directory from the package selection step. The Windows controls cover both TIFF byte orders, excluded [EXIF and XMP fields](../../README.md#formats-and-presentation), matching and conflicting signals, unrelated namespaces and metadata before and after image data. Each case has a known outcome to check the reader's prediction before the package runs.
+
+The last command pairs excluded inputs with plausible successful outputs and matching false reports. It also tests missing outputs, changed fields, forbidden metadata, damaged retained bytes and unexpected refusals. Only run these controls on the disposable synthetic set. Both decoders compare the grayscale JPEG samples with different fill positions against the same image with all extra fill before the end marker.
 
 ```powershell
 $fixtures = './tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures'
