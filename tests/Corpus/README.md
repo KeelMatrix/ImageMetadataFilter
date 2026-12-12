@@ -30,25 +30,31 @@ Invoke-WebRequest https://storage.googleapis.com/download.tensorflow.org/example
 python -B ./tests/Corpus/photos.py $work --archive $archive
 ```
 
-Before running the consumer, inspect `expectations.tsv`. Preparation reads each input independently and records its SHA-256, expected outcome and reason. JPEG and PNG framing, carrier placement, presentation fields and conflicts determine eligibility. A refusal needs an identified rule. An unclassified reader error stops preparation. Keep every selected input, including refusals.
+Before running the consumer, inspect `expectations.tsv`. Each row records the original SHA-256, expected outcome, reason, character limit and a JSON description of the source evidence. The independent reader checks framing, carrier placement, limits, presentation fields and conflicts. A refusal requires a specific rule violation. If evidence is missing or the reader cannot classify an input, stop the study. Keep every selected input, including refusals.
+
+This study covers the archive's 8-bit, three-component baseline JPEGs and the RGB and indexed PNGs made above. JPEGs may contain a comment, a single ICC segment or an EXIF copyright tag. The PNG profiles check palette and color combinations, aspect and text carriers by encoder. The synthetic set below exercises populated EXIF fields, XMP and additional codec layouts. The checker covers these reviewed sources only. It cannot certify arbitrary uploads.
 
 ## Run the checker
 
 ```powershell
+$inventory = (Get-FileHash "$work/expectations.tsv").Hash
 dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- $work
+if ((Get-FileHash "$work/expectations.tsv").Hash -ne $inventory) { throw 'Source evidence changed.' }
 python -B ./tests/Corpus/photos.py $work
 Get-Content "$work/outcomes.tsv"
 ```
 
-The checker classifies the originals again when reconciling `outcomes.tsv`. Changed source bytes, incorrect predictions, unexpected results, missing or extra files, duplicate rows and output for a refusal fail validation. Keep both reports, `credits.tsv`, `checks.json`, the source commit and the package hash together.
+The checker rereads each original against its credited profile or synthetic recipe and compares the facts, category and reason with the pre-filter inventory. It then checks `outcomes.tsv`, including offsets and removal counts on refusals. Changed bytes, unclassified inputs, false predictions, missing or extra files, duplicate rows and output for a refusal fail validation. Keep both reports, `credits.tsv`, `checks.json`, the source commit, inventory digest and package hash together.
 
 For each success, `checks.json` includes both decoders' input and output pixel hashes, retained byte hashes, carrier counts, tags, fields, removals and preservation flags. Compare each decoder with itself. GDI+ and Pillow use different pixel layouts. The independent reader checks JPEG markers and scans, PNG chunks and CRCs, JFIF thumbnail removal, XMP orientation and all eight EXIF fields including exact rational pairs. It checks the reconstructed tag set, directory links and fixed versions. Use this checker only on the trusted qualification inputs. These comparisons do not establish identical rendering in every color-managed viewer.
 
 ## Repeat the synthetic checks separately
 
-Use a new work directory from the package selection step. The Windows controls cover both TIFF byte orders, excluded [EXIF and XMP fields](../../README.md#formats-and-presentation), matching and conflicting signals, unrelated namespaces and metadata before and after image data. Each case has a known outcome to check the reader's prediction before the package runs.
+Use a new work directory from the package selection step. Keep the generated JPEG samples in `$work/headers` for both passes. The [recipes](recipes.py) specify the expected category independently of the reader and the installed library. They cover both TIFF byte orders, excluded [EXIF and XMP fields](../../README.md#formats-and-presentation), matching and conflicting signals, unrelated namespaces and metadata before and after image data.
 
-The last command pairs excluded inputs with plausible successful outputs and matching false reports. It also tests missing outputs, changed fields, forbidden metadata, damaged retained bytes and unexpected refusals. Only run these controls on the disposable synthetic set. Both decoders compare the grayscale JPEG samples with different fill positions against the same image with all extra fill before the end marker.
+Boundary cases count JPEG markers through EOI, PNG chunks through IEND, XML depth from the root and nodes plus attributes across packets. They include single and split documents, a lowered per-document character limit, the complete PNG XMP carrier size, XML declarations and reserved attributes, PNG text and profile framing, and JPEG tables between and after scans. A valid language tag outside the checker's small supported subset tests that both passes stop without guessing a package result.
+
+The last command pairs excluded inputs with plausible outputs, forged predictions and matching false reports. It also tests altered reasons, missing outputs, changed fields, forbidden metadata, damaged retained bytes and unexpected refusals. Only run these controls on the disposable synthetic set. Both decoders compare the grayscale JPEG samples with different fill positions against the same image with all extra fill before the end marker.
 
 ```powershell
 $fixtures = './tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures'
@@ -57,7 +63,9 @@ dotnet restore $resources "-p:Version=$version" --source $feed --packages "$work
     --configfile ./NuGet.config --lock-file-path "$work/resources.lock.json"
 dotnet run --project $resources -c Release -f net10.0 --no-restore "-p:Version=$version" -- $fixtures --samples "$work/headers"
 python -B ./tests/Corpus/controls.py $work --fixtures $fixtures --headers "$work/headers"
+$inventory = (Get-FileHash "$work/expectations.tsv").Hash
 dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- $work
+if ((Get-FileHash "$work/expectations.tsv").Hash -ne $inventory) { throw 'Source evidence changed.' }
 python -B ./tests/Corpus/photos.py $work
 python -B ./tests/Corpus/controls.py $work
 ```

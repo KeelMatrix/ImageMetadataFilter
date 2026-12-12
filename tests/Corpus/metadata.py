@@ -4,7 +4,7 @@ import re
 import struct
 from collections import Counter
 from dataclasses import dataclass, field
-from xml.etree import ElementTree
+from xml.parsers import expat
 import zlib
 
 # (directory, tag) -> name, TIFF type, count, public preservation bit
@@ -139,9 +139,94 @@ def read_tiff(data, output, tags=None):
     return values
 
 
-class PacketBuilder(ElementTree.TreeBuilder):
-    def doctype(self, name, pubid, system):
+def read_packet(meta, packet):
+    """Count reader events across packets, including namespaces and text runs."""
+    wire = packet.removeprefix(b"\xef\xbb\xbf")
+    try:
+        text = wire.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Refusal("MalformedContainer", "Invalid XMP UTF-8") from exc
+    characters = len(text.encode("utf-16-le")) // 2
+    meta.documents.append(characters)
+    admit(characters <= meta.max_characters, "XMP document character limit", "ContainerLimitExceeded")
+    parser = expat.ParserCreate("UTF-8", "}")
+    depth = 0
+    previous = None
+    orientation = None
+
+    def event(kind, count=1):
+        nonlocal previous
+        previous = kind
+        meta.nodes += count
+        admit(meta.nodes <= 10000, "Aggregate XMP node and attribute limit", "ContainerLimitExceeded")
+
+    def declaration(version, encoding, standalone):
+        event("declaration")
+        admit(version == "1.0" and (encoding is None or encoding.lower() == "utf-8"), "Invalid XMP declaration")
+
+    def doctype(*args):
         raise Refusal("MalformedContainer", "XMP document type")
+
+    def field_name(name):
+        key = "{" + name if "}" in name else name
+        admit(key not in EXCLUDED_XMP and not key.startswith("{http://ns.adobe.com/hdr-gain-map/1.0/}"),
+              "XMP " + key, "UnsupportedFeature")
+        return key
+
+    def resolve(value):
+        token = value.strip(" \r\n\t")
+        admit(re.fullmatch(r"\+?0*[1-8]", token), "Invalid XMP orientation")
+        number = int(token[-1])
+        admit(meta.fields.setdefault("Orientation", number) == number,
+              "Conflicting Orientation", "AmbiguousPresentation")
+
+    def start(name, attributes):
+        nonlocal depth, orientation
+        depth += 1
+        meta.depth = max(meta.depth, depth)
+        event("start", 1 + len(attributes))
+        admit(depth <= 64, "XMP element depth limit", "ContainerLimitExceeded")
+        admit(orientation is None, "Nested XMP orientation")
+        if field_name(name) == TIFF + "Orientation":
+            orientation = []
+        for key, value in attributes.items():
+            if key == "http://www.w3.org/XML/1998/namespace}space":
+                admit(value in ("default", "preserve"), "Invalid xml:space")
+            if field_name(key) == TIFF + "Orientation":
+                resolve(value)
+
+    def end(name):
+        nonlocal depth, orientation
+        # Expat reports a synthetic end immediately after '/>'. Count an empty element once.
+        pos = parser.CurrentByteIndex
+        empty = previous == "start" and wire[pos - 2:pos] == b"/>"
+        event("end", 0 if empty else 1)
+        if orientation is not None:
+            resolve("".join(orientation))
+            orientation = None
+        depth -= 1
+
+    def content(value):
+        if previous not in ("text", "cdata"):
+            event("text")
+        if orientation is not None:
+            orientation.append(value)
+
+    parser.XmlDeclHandler = declaration
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartNamespaceDeclHandler = lambda prefix, uri: event("namespace")
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = content
+    parser.CommentHandler = lambda value: event("comment")
+    parser.ProcessingInstructionHandler = lambda target, value: event("instruction")
+    parser.StartCdataSectionHandler = lambda: event("cdata")
+    parser.EndCdataSectionHandler = lambda: event("end-cdata", 0)
+    parser.DefaultHandlerExpand = content  # Whitespace outside the root.
+    try:
+        parser.Parse(wire, True)
+    except expat.ExpatError as exc:
+        raise Refusal("MalformedContainer", "Malformed XMP") from exc
 
 
 @dataclass
@@ -155,6 +240,29 @@ class Metadata:
     tags: list = field(default_factory=list)
     carriers: Counter = field(default_factory=Counter)
     profile: str = ""
+    max_characters: int = 262144
+    nodes: int = 0
+    depth: int = 0
+    documents: list = field(default_factory=list)
+    containers: int = 0
+    metadata_bytes: int = 0
+    profile_bytes: int = 0
+    offset: int = 0
+
+    def count(self, offset):
+        self.offset = offset
+        self.containers += 1
+        admit(self.containers <= 10000, "Marker or chunk count limit", "ContainerLimitExceeded")
+
+    def payload(self, length):
+        self.metadata_bytes += length
+        admit(length <= 8388608, "Metadata carrier byte limit", "MetadataLimitExceeded")
+        admit(self.metadata_bytes <= 16777216, "Aggregate metadata byte limit", "MetadataLimitExceeded")
+
+    def profile_part(self, size):
+        self.profile_bytes += size
+        admit(self.profile_bytes <= 8388608, "ICC profile byte limit", "MetadataLimitExceeded")
+        self.icc = True
 
     @property
     def flags(self):
@@ -162,30 +270,15 @@ class Metadata:
 
     def exif(self, data, output):
         admit(not self.removed["exif"], "Duplicate EXIF", "UnsupportedFeature")
-        self.removed["exif"] += 1
         values = read_tiff(data, output, self.tags)
         self.order = data[:2].decode("ascii")
         for name, value in values.items():
             admit(self.fields.setdefault(name, value) == value, "Conflicting " + name, "AmbiguousPresentation")
+        self.removed["exif"] += 1
 
     def xmp(self, packet):
+        read_packet(self, packet)
         self.removed["xmp"] += 1
-        try:
-            parser = ElementTree.XMLParser(target=PacketBuilder())
-            root = ElementTree.fromstring(packet.decode("utf-8-sig"), parser=parser)
-        except (ElementTree.ParseError, UnicodeDecodeError) as exc:
-            raise Refusal("MalformedContainer", "Malformed XMP") from exc
-        for node in root.iter():
-            for key, text in [*node.attrib.items(), (node.tag, node.text)]:
-                admit(key not in EXCLUDED_XMP and not key.startswith("{http://ns.adobe.com/hdr-gain-map/1.0/}"),
-                      "XMP " + key, "UnsupportedFeature")
-                if key == TIFF + "Orientation":
-                    token = (text or "").strip(" \r\n\t")
-                    admit((node.tag != key or not len(node)) and re.fullmatch(r"\+?0*[1-8]", token),
-                          "Invalid XMP orientation")
-                    value = int(token[-1])
-                    admit(self.fields.setdefault("Orientation", value) == value,
-                          "Conflicting Orientation", "AmbiguousPresentation")
 
 
 PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
@@ -194,27 +287,43 @@ PNG_TEXT = {b"tEXt", b"zTXt", b"iTXt"}
 SRGB_CHROMA = struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
 
 
-def png_text(code, body, meta, output):
-    require(not output, "Forbidden PNG metadata")
+def keyword(body):
     key, separator, payload = body.partition(b"\0")
     admit(separator and 1 <= len(key) <= 79 and key == key.strip(b" ") and b"  " not in key
           and all(32 <= c <= 126 or c >= 161 for c in key), "Invalid PNG keyword")
+    return key, payload
+
+
+def png_text(code, body, meta, output):
+    require(not output, "Forbidden PNG metadata")
+    key, payload = keyword(body)
     admit(not key.lower().startswith(b"raw profile type "), "Raw profile", "UnsupportedFeature")
-    if key == b"XML:com.adobe.xmp":
+    xmp = key == b"XML:com.adobe.xmp"
+    if xmp:
+        admit(len(body) <= 262144, "XMP carrier byte limit", "MetadataLimitExceeded")
+    if code == b"zTXt":
+        admit(len(payload) > 1 and not payload[0], "Invalid zTXt")
+    elif code == b"iTXt":
+        parts = payload[2:].split(b"\0", 2)
+        admit(len(parts) == 3 and payload[:2] in (b"\0\0", b"\1\0"), "Invalid iTXt framing")
+        language, translated, text = parts
+        if language:
+            admit(re.fullmatch(rb"[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*", language), "Invalid iTXt language separators")
+            require(re.fullmatch(rb"[a-zA-Z]{2,3}(-[a-zA-Z]{2})?", language), "Unclassified iTXt language")
+        try:
+            translated.decode("utf-8")
+            if not payload[0] and not xmp:
+                admit(b"\0" not in text, "Invalid iTXt text")
+                text.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise Refusal("MalformedContainer", "Invalid iTXt UTF-8") from exc
+        admit(not payload[0] or text, "Empty compressed iTXt")
+    elif not xmp:
+        admit(b"\0" not in payload, "Invalid tEXt")
+    if xmp:
         admit(code == b"iTXt" and payload.startswith(bytes(4)), "Unsupported PNG XMP", "UnsupportedFeature")
-        meta.xmp(payload[4:])
+        meta.xmp(text)
     else:
-        if code == b"tEXt":
-            admit(b"\0" not in payload, "Invalid tEXt")
-        elif code == b"zTXt":
-            admit(len(payload) > 1 and not payload[0], "Invalid zTXt")
-        else:
-            parts = payload[2:].split(b"\0", 2)
-            admit(len(parts) == 3 and payload[:2] in (b"\0\0", b"\1\0"), "Invalid iTXt")
-            parts[1].decode("utf8")
-            if not payload[0]:
-                admit(b"\0" not in parts[2], "Invalid iTXt text")
-                parts[2].decode("utf8")
         meta.removed["text"] += 1
 
 
@@ -225,6 +334,7 @@ def png(data, meta, output):
     compatible = True
     yield data[:pos]
     while pos < len(data):
+        meta.count(pos)
         admit(pos + 12 <= len(data), "Truncated PNG header")
         length, code = struct.unpack_from(">I4s", data, pos)
         end = pos + 8 + length
@@ -232,6 +342,8 @@ def png(data, meta, output):
         body = data[pos + 8:end]
         admit(zlib.crc32(data[pos + 4:end]) == struct.unpack_from(">I", data, end)[0], "Invalid PNG CRC")
         name = code.decode("ascii")
+        if code != b"IDAT":
+            meta.payload(length)
         admit(seen or code == b"IHDR", "Missing IHDR")
         if b"IDAT" in seen and code not in (b"IDAT", b"IEND"):
             misplaced = code in PNG_COLOR or code in (b"IHDR", b"PLTE", b"tRNS", b"bKGD", b"pHYs")
@@ -264,9 +376,9 @@ def png(data, meta, output):
         elif code == b"sRGB":
             admit(length == 1 and body[0] < 4, "Invalid sRGB")
         elif code == b"iCCP":
-            key, _, profile = body.partition(b"\0")
-            admit(1 <= len(key) <= 79 and len(profile) >= 2 and profile[0] == 0, "Invalid iCCP")
-            meta.icc = True
+            _, profile = keyword(body)
+            admit(len(profile) >= 2 and profile[0] == 0, "Invalid iCCP compression")
+            meta.profile_part(len(profile) - 1)
         elif code == b"sBIT":
             admit(length == {0: 1, 2: 3, 3: 3, 4: 2, 6: 4}[color]
                   and 1 <= min(body) <= max(body) <= (8 if color == 3 else depth), "Invalid sBIT")
@@ -332,7 +444,7 @@ def scan(body, progressive, components, revisions, tables, used, approximation):
         admit(first <= last < 64 and (last == 0 if not first else body[0] == 1)
               and low <= 13 and (not high or high == low + 1 <= 13), "Invalid progressive scan")
     else:
-        admit((first, last, shift) == (0, 63, 0) and all(t < 2 for _, t in tables), "Invalid baseline scan")
+        admit((first, last, shift) == (0, 63, 0), "Invalid baseline scan")
     previous = samples = 0
     for c, selectors in struct.iter_unpack("BB", body[1:-3]):
         admit(c in components, "Missing component")
@@ -355,6 +467,7 @@ def scan(body, progressive, components, revisions, tables, used, approximation):
 
 
 def jpeg(data, meta, output):
+    meta.count(0)  # SOI
     pos = 2
     scanned = False
     components, quant, used, approximation = {}, {}, {}, {}
@@ -366,6 +479,7 @@ def jpeg(data, meta, output):
     yield data[:pos]
     while pos < len(data):
         start = pos
+        meta.count(pos)
         admit(data[pos] == 255, "Expected JPEG marker")
         pos = FILL.match(data, pos).end()
         admit(pos < len(data), "Truncated JPEG marker")
@@ -385,6 +499,8 @@ def jpeg(data, meta, output):
         end = pos + length
         admit(length >= 2 and end <= len(data), "Invalid JPEG length")
         body = data[pos + 2:end]
+        if code == 0xFE or 0xE0 <= code <= 0xEF:
+            meta.payload(len(body))
         if code == 0xFE:
             require(not output, "Forbidden JPEG comment")
             meta.removed["comments"] += 1
@@ -411,7 +527,7 @@ def jpeg(data, meta, output):
                 admit(index not in parts, "Duplicate ICC segment")
                 parts.add(index)
                 total = count
-                meta.icc = True
+                meta.profile_part(len(body) - 14)
             elif code == 0xEE and body.startswith(b"Adobe"):
                 admit(adobe is None and len(body) == 12, "Invalid Adobe marker")
                 version, flags, extra, adobe = struct.unpack(">HHHB", body[5:])
@@ -420,6 +536,7 @@ def jpeg(data, meta, output):
             elif code in (0xC0, 0xC2):
                 admit(not components and len(body) >= 6 and len(body) == 6 + 3 * body[5], "Invalid SOF")
                 bits, height, width, count = struct.unpack(">BHHB", body[:6])
+                admit(count and width and (bits == 8 or code == 0xC2 and bits == 12), "Invalid frame header")
                 admit(bits == 8 and height and count in (1, 3), "Excluded frame profile", "UnsupportedFeature")
                 progressive = code == 0xC2
                 meta.profile = f"JPEG SOF{code - 192}, {bits} bit, {count} components"
@@ -434,11 +551,14 @@ def jpeg(data, meta, output):
                 admit(len(body) == 2, "Invalid restart interval")
                 interval = int.from_bytes(body)
             elif code == 0xDA:
-                admit(len(parts) == total and (adobe != 1 or len(components) == 3), "Incomplete ICC or bad transform")
+                admit(len(parts) == total, "Incomplete ICC")
+                admit(adobe != 1 or len(components) == 3, "Invalid Adobe transform")
                 admit(not (jfif and adobe == 0 and len(components) == 3), "JFIF/Adobe conflict", "AmbiguousPresentation")
                 scan(body, progressive, components, revisions, tables, used, approximation)
             else:
                 raise Refusal("UnsupportedFeature", "Excluded JPEG marker " + name)
+            if components and not progressive and code in (0xC0, 0xC4):
+                admit(all(table < 2 for _, table in tables), "Baseline Huffman table identifier")
             yield data[start:end]
         pos = end
         if code == 0xDA:
@@ -454,6 +574,7 @@ def jpeg(data, meta, output):
                     pos = marker
                     break
                 if data[pos]:
+                    meta.count(marker)
                     admit(interval and data[pos] == 208 + restart, "Invalid restart")
                     restart = (restart + 1) % 8
                 else:
@@ -462,12 +583,17 @@ def jpeg(data, meta, output):
     raise Refusal("MalformedContainer", "Missing EOI")
 
 
-def inspect(data, output=False):
+def inspect(data, output=False, max_characters=262144):
     is_png = data.startswith(b"\x89PNG\r\n\x1a\n")
     require(is_png or data.startswith(b"\xff\xd8"), "Unrecognized image")
-    meta = Metadata("Png" if is_png else "Jpeg")
+    meta = Metadata("Png" if is_png else "Jpeg", max_characters=max_characters)
     digest = hashlib.sha256()
-    for part in (png if is_png else jpeg)(data, meta, output):
-        digest.update(part)
+    try:
+        require(len(data) <= 268435456, "Unclassified input size")
+        for part in (png if is_png else jpeg)(data, meta, output):
+            digest.update(part)
+    except Refusal as exc:
+        exc.metadata = meta
+        raise
     meta.retained = digest.hexdigest()
     return meta

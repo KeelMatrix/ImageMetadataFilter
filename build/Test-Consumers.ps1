@@ -30,13 +30,15 @@ try {
                 }
             } elseif ($name -eq 'Corpus') {
                 $tools = "$root/tests/Corpus"
-                python -B "$tools/controls.py" corpus --fixtures $fixtures --headers headers
-                dotnet run --project "$name/$name.csproj" -c Release --no-restore -- corpus
-                python -B "$tools/photos.py" corpus
-                python -B "$tools/controls.py" corpus
+                python -B "$tools/controls.py" qualification --fixtures $fixtures --headers qualification/headers
+                $inventory = (Get-FileHash qualification/expectations.tsv).Hash
+                dotnet run --project "$name/$name.csproj" -c Release --no-restore -- qualification
+                if ($inventory -ne (Get-FileHash qualification/expectations.tsv).Hash) { throw 'Source evidence changed.' }
+                python -B "$tools/photos.py" qualification
+                python -B "$tools/controls.py" qualification
             } elseif ($name -eq 'Resources') {
                 if ($IsWindows) {
-                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -f net10.0 -- $fixtures --samples headers
+                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -f net10.0 -- $fixtures --samples qualification/headers
                 }
                 if ($MeasureResources) {
                     if ($IsWindows) {

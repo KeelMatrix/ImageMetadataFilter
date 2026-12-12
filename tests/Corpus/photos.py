@@ -1,5 +1,6 @@
 """Prepare and check a local, attributed corpus. Requires Pillow. No images are redistributed."""
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import io
@@ -11,6 +12,7 @@ import tarfile
 from PIL import Image, PngImagePlugin
 
 from metadata import Refusal, inspect, require
+from recipes import Case, recipes
 
 ARCHIVE_SHA = "4c54ace7911aaffe13a365c34f650e71dd5bf1be0a58b464e5a7183e3e595d9c"
 
@@ -74,44 +76,102 @@ def prepare(archive, work):
             dest = Path(dest).stem + ".png"
             writer.writerow([dest, name, credits[name], "https://creativecommons.org/licenses/by/2.0/",
                              "Windows GDI+ PNG", original, sha((images / dest).read_bytes())])
+    inventory(work, photo_sources(work))
+
+
+def photo_sources(work):
     with (work / "credits.tsv").open(encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
-    credited = {row["input"]: row["input_sha256"] for row in rows}
-    require(len(credited) == len(rows) == len({row["source_sha256"] for row in rows}) == len(set(credited.values())) == 200,
-            "Incomplete or repeated corpus")
-    inventory(work, credited)
+    for key in ("input", "archive_member", "source_sha256", "input_sha256"):
+        require(len(rows) == len({row[key] for row in rows}) == 200, "Incomplete or repeated corpus")
+    require(Counter(row["encoding"] for row in rows) == {
+        "original archive JPEG (device unknown)": 100, "Windows GDI+ PNG": 50,
+        "Pillow PNG P": 25, "Pillow PNG RGB": 25}, "Unclassified photo encoders")
+    return {row["input"]: row for row in rows}
 
 
-def classify(data):
-    """Unknown reader errors stop qualification. Only explicit rules predict refusals."""
+def photo_profile(meta, encoding):
+    """Only these reviewed archive and conversion shapes can supply photo positives."""
+    counts = meta.carriers
+    require(not meta.fields and not meta.documents and meta.containers <= 15, "Unclassified photo metadata")
+    if encoding == "original archive JPEG (device unknown)":
+        required = {"FFE0": 1, "FFDB": 2, "FFC0": 1, "FFC4": 4, "FFDA": 1, "FFD9": 1}
+        optional = {"FFE1", "FFE2", "FFFE"}
+        require(meta.profile == "JPEG SOF0, 8 bit, 3 components" and
+                all(counts[k] == v for k, v in required.items()) and set(counts) <= required.keys() | optional and
+                all(counts[k] <= 1 for k in optional) and not meta.removed["thumbnails"] and
+                meta.tags == (["IFD0/8298"] if counts["FFE1"] else []), "Unclassified archive JPEG")
+    else:
+        indexed = encoding == "Pillow PNG P"
+        require(meta.profile == f"PNG type {3 if indexed else 2}, depth 8, interlace 0", "Unclassified photo PNG")
+        prefix = tuple(k for k in counts if k not in ("IHDR", "IDAT", "IEND"))
+        if encoding == "Windows GDI+ PNG":
+            require(tuple(k for k in prefix if k != "tEXt") in (
+                ("sRGB", "gAMA", "pHYs"), ("gAMA", "cHRM", "iCCP", "pHYs"), ("gAMA", "iCCP", "pHYs"))
+                and counts["tEXt"] <= 2, "Unclassified GDI+ color or text")
+        elif encoding in ("Pillow PNG P", "Pillow PNG RGB"):
+            tail = ("tEXt", "PLTE") if indexed else ("tEXt",)
+            require(prefix in (tail, ("iCCP",) + tail) and counts["tEXt"] == 1, "Unclassified Pillow PNG")
+        else:
+            raise ValueError("Unclassified photo encoder")
+
+
+def classify(name, data, source):
+    """Require both a reviewed source and an independent reading of the actual bytes."""
+    digest = sha(data)
+    synthetic = isinstance(source, Case)
+    if synthetic:
+        require(data == source.data, "Source hash changed or unclassified fixture")
+        origin, characters = "synthetic", source.max_characters
+    else:
+        require(isinstance(source, dict) and source.get("input") == name and source.get("input_sha256") == digest,
+                "Unclassified photo source")
+        origin, characters = source["encoding"], 262144
+        require(origin != "original archive JPEG (device unknown)" or source["source_sha256"] == digest,
+                "Archive JPEG changed")
     try:
-        meta = inspect(data)
+        meta = inspect(data, max_characters=characters)
     except Refusal as exc:
-        return None, exc.failure, str(exc)
-    carriers = ", ".join(f"{code} x{count}" for code, count in meta.carriers.items())
-    return meta, "None", f"{meta.profile}, admitted framing and presentation ({carriers})"
+        meta, failure, reason = exc.metadata, exc.failure, str(exc)
+    else:
+        if not synthetic:
+            photo_profile(meta, origin)
+        failure, reason = "None", f"{origin}, {meta.profile}, verified framing and presentation"
+    if synthetic:
+        require(failure == source.failure, f"Recipe disagreement for {name}: {failure} ({reason})")
+        if source.header_count is not None:
+            require(meta.containers == source.header_count and meta.format == "Jpeg" and not meta.metadata_bytes
+                    and not meta.removed and not meta.fields, "Unclassified JPEG header sample")
+    facts = dict(vars(meta), order=meta.order if meta.removed["exif"] else None)
+    if not synthetic:
+        facts["credit_sha256"] = sha(json.dumps(source, sort_keys=True).encode())
+    row = dict(image=name, sha256=digest, failure=failure, reason=reason, max_characters=str(characters),
+               facts=json.dumps(facts, sort_keys=True, separators=(",", ":")))
+    return meta, row
 
 
-def inventory(work, hashes):
+def inventory(work, sources):
     """Decide every outcome from the original bytes before the installed consumer runs."""
     inputs = work / "input"
-    require(hashes and hashes.keys() == {p.name for p in inputs.iterdir()}, "Incomplete inventory")
+    require(sources and sources.keys() == {p.name for p in inputs.iterdir()}, "Incomplete inventory")
     rows = []
-    for name, digest in sorted(hashes.items()):
+    for name, source in sorted(sources.items()):
         data = (inputs / name).read_bytes()
-        require(sha(data) == digest, "Source hash changed")
-        _, failure, reason = classify(data)
-        rows.append([name, digest, failure, reason])
+        _, row = classify(name, data, source)
+        rows.append(row)
     with (work / "expectations.tsv").open("x", encoding="utf-8", newline="") as stream:
-        writer = csv.writer(stream, delimiter="\t")
-        writer.writerow(["image", "sha256", "failure", "reason"])
+        writer = csv.DictWriter(stream, fieldnames=rows[0], delimiter="\t")
+        writer.writeheader()
         writer.writerows(rows)
-    print(f"Classified {len(rows)} originals before filtering, {sum(row[2] != 'None' for row in rows)} exclusions.")
+    print(f"Classified {len(rows)} originals before filtering, {sum(row['failure'] != 'None' for row in rows)} exclusions.")
 
 
 def report(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(stream, delimiter="\t"))
+        reader = csv.DictReader(stream, delimiter="\t", strict=True)
+        rows = list(reader)
+        require(reader.fieldnames and len(reader.fieldnames) == len(set(reader.fieldnames))
+                and all(None not in r and None not in r.values() for r in rows), "Malformed report")
     by_name = {row["image"]: row for row in rows}
     require(by_name and len(rows) == len(by_name), "Empty or duplicate report")
     return by_name
@@ -122,22 +182,26 @@ def pixels(path):
         return image.size, sha(image.convert("RGBA").tobytes())
 
 
-def verify(source, dest, expected, result):
+def verify(source, dest, expected, result, reference):
     data = source.read_bytes()
-    require(sha(data) == expected["sha256"], "Source hash changed")
-    before, failure, reason = classify(data)
+    before, row = classify(source.name, data, reference)
+    failure, reason = row["failure"], row["reason"]
     require(failure == expected["failure"], f"Input admission mismatch: {failure} ({reason})")
+    require(expected == row, "Source facts, reason or hash changed")
     require(result["failure"] == failure, "Unexpected outcome")
-    if before is None:
-        require(expected["reason"].strip() and not dest.exists() and not result["orientation"] and result["flags"] == "0"
-                and result["format"] == ("Jpeg" if data.startswith(b"\xff\xd8") else "Png")
-                and result["offset"].isdecimal() and int(result["offset"]) <= int(result["consumed"]) <= len(data)
+    for key in ("exif", "xmp", "comments", "text", "time", "thumbnails"):
+        require(result[key] == str(before.removed[key]), "Removal count mismatch")
+    if failure != "None":
+        require(not dest.exists() and not result["orientation"] and result["flags"] == "0"
+                and result["format"] == before.format and result["offset"] == str(before.offset)
+                and before.offset <= int(result["consumed"]) <= len(data)
                 and 0 <= int(result["written"]) <= len(data) + 1024
                 and not result["gdi_input"] and not result["gdi_output"],
                 "Unjustified refusal or partial preservation")
         return {"refused": failure, "reason": reason, "published": False}
 
     filtered = dest.read_bytes()
+    require(len(filtered) <= len(data) + 1024, "Excess output")
     after = inspect(filtered, output=True)
     require(before.format == after.format == result["format"], "Format mismatch")
     require(before.retained == after.retained, "Retained bytes changed")
@@ -147,8 +211,6 @@ def verify(source, dest, expected, result):
             and result["orientation"] == str(before.fields.get("Orientation", "")), "False preservation claim")
     require(not result["offset"] and int(result["consumed"]) == len(data)
             and int(result["written"]) == len(filtered), "Byte counts or offset differ")
-    for key in ("exif", "xmp", "comments", "text", "time", "thumbnails"):
-        require(int(result[key]) == before.removed[key], "Removal count mismatch")
     require(len(bytes.fromhex(result["gdi_input"])) == 32
             and result["gdi_input"] == result["gdi_output"], "Missing or different GDI+ pixels")
     left, right = pixels(source), pixels(dest)
@@ -164,23 +226,21 @@ def verify(source, dest, expected, result):
             "size": left[0], "pillow_input": left[1], "pillow_output": right[1]}
 
 
-def check(work):
+def check(work, sources=None):
     expected = report(work / "expectations.tsv")
-    if (work / "credits.tsv").exists():
-        with (work / "credits.tsv").open(encoding="utf-8", newline="") as stream:
-            credits = list(csv.DictReader(stream, delimiter="\t"))
-        require(len(expected) == len(credits) == 200 and
-                {row["input"]: row["input_sha256"] for row in credits} ==
-                {name: row["sha256"] for name, row in expected.items()}, "Photo credits and inventory differ")
+    if sources is None:
+        fixtures = Path(__file__).resolve().parents[1] / "KeelMatrix.ImageMetadataFilter.Tests/Fixtures"
+        sources = photo_sources(work) if (work / "credits.tsv").exists() else recipes(fixtures, work / "headers")
     results = report(work / "outcomes.tsv")
     inputs, outputs = work / "input", work / "output"
-    require(expected.keys() == results.keys() == {p.name for p in inputs.iterdir()}, "Input or result missing or extra")
+    require(sources.keys() == expected.keys() == results.keys() == {p.name for p in inputs.iterdir()},
+            "Input or result missing or extra")
     successes = {name for name, row in expected.items() if row["failure"] == "None"}
     require(successes == {p.name for p in outputs.iterdir()}, "Output missing or extra")
     records = []
     for name, row in expected.items():
         try:
-            checks = verify(inputs / name, outputs / name, row, results[name])
+            checks = verify(inputs / name, outputs / name, row, results[name], sources[name])
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from exc
         records.append({"image": name, "expected": row, "actual": results[name], **checks})
@@ -188,9 +248,9 @@ def check(work):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Reconcile predicted and observed results for a prepared corpus.")
+    parser = argparse.ArgumentParser(description="Recheck original bytes, frozen evidence and observed results for reviewed inputs.")
     parser.add_argument("work", type=Path, help="qualification directory outside the checkout")
-    parser.add_argument("--archive", type=Path, help="prepare and classify credited photos before filtering instead")
+    parser.add_argument("--archive", type=Path, help="prepare credited photos and stop on any unclassified profile")
     args = parser.parse_args()
     if args.archive:
         prepare(args.archive, args.work)

@@ -9,10 +9,20 @@ string work = args[0];
 string output = Path.Combine(work, "output");
 Directory.CreateDirectory(output);
 if (Directory.EnumerateFileSystemEntries(output).Any()) throw new InvalidDataException("Output must be empty.");
-var expected = File.ReadLines(Path.Combine(work, "expectations.tsv")).Skip(1)
-    .Select(line => line.Split('\t')).ToDictionary(c => c[0], StringComparer.Ordinal);
+var inventory = File.ReadAllLines(Path.Combine(work, "expectations.tsv"));
+if (inventory.FirstOrDefault() != "image\tsha256\tfailure\treason\tmax_characters\tfacts")
+    throw new InvalidDataException("Missing qualification evidence.");
+var expected = inventory.Skip(1).Select(line => line.Split('\t')).ToDictionary(c => c[0], StringComparer.Ordinal);
 var sources = Directory.GetFiles(Path.Combine(work, "input")).OrderBy(p => p, StringComparer.Ordinal).ToArray();
 if (sources.Length == 0 || sources.Length != expected.Count) throw new InvalidDataException("Input count mismatch.");
+foreach (string source in sources)
+{
+    var row = expected[Path.GetFileName(source)];
+    if (row.Length != 6 || row.Any(string.IsNullOrWhiteSpace) ||
+        !Enum.GetNames(typeof(ImageFilterFailure)).Contains(row[2]) ||
+        !int.TryParse(row[4], out int characters) || characters is < 1 or > 262144)
+        throw new InvalidDataException("Unclassified source: " + row[0]);
+}
 
 using var report = new StreamWriter(Path.Combine(work, "outcomes.tsv"));
 report.WriteLine("image\tformat\tfailure\toffset\tconsumed\twritten\torientation\tflags\texif\txmp\tcomments\ttext\ttime\tthumbnails\tgdi_input\tgdi_output");
@@ -28,8 +38,9 @@ foreach (string source in sources)
         bytes.Position = 0;
     }
     using var staged = new MemoryStream();
-    var result = await ImageMetadataFilter.FilterAsync(bytes, staged);
-    if (result.Failure.ToString() != entry[2] || (!result.Succeeded && string.IsNullOrWhiteSpace(entry[3])))
+    var options = entry[4] == "262144" ? null : new ImageFilterOptions(maxXmpCharacters: int.Parse(entry[4]));
+    var result = await ImageMetadataFilter.FilterAsync(bytes, staged, options);
+    if (result.Failure.ToString() != entry[2])
         throw new InvalidDataException($"{name}: expected {entry[2]}, got {result.Failure} at {result.FailureOffset}");
     if (result.InputBytesConsumed != bytes.Position || result.OutputBytesWritten != staged.Length)
         throw new InvalidDataException("Stream counters differ in " + name);

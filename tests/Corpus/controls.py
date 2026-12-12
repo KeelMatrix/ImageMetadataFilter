@@ -5,172 +5,22 @@ import io
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
-import zlib
 
 from metadata import XMP, require
-from photos import check, inventory, report, sha
-
-PRIVATE = b"PRIVATE_TEST_MARKER"
-
-
-def segment(code, body):
-    return struct.pack(">BBH", 255, code, len(body) + 2) + body
-
-
-def chunk(code, body):
-    return struct.pack(">I", len(body)) + code + body + struct.pack(">I", zlib.crc32(code + body))
-
-
-def with_table(tag, endian):
-    # Orientation plus a complete external table. Each test removes only the excluded field.
-    order = b"II" if endian == "<" else b"MM"
-    count = {301: 768, 318: 2, 319: 6, 529: 3, 532: 6}[tag]
-    if tag == 301:
-        kind, values = 3, struct.pack(endian + "256H", *range(256)) * 3
-    else:
-        kind, values = 5, struct.pack(endian + "II", 1, 2) * count
-    return (struct.pack(endian + "2sHIHHHIH2x", order, 42, 8, 2, 274, 3, 1, 6)
-            + struct.pack(endian + "HHIII", tag, kind, count, 38, 0) + values)
-
-
-def admission_cases(fixtures, jpg, png, orientation):
-    """Literal predictions independent of the reader, including nearby allowed forms."""
-    excluded, conflict, malformed = "UnsupportedFeature", "AmbiguousPresentation", "MalformedContainer"
-    names = {
-        "http://ns.adobe.com/tiff/1.0/": ("XResolution", "YResolution", "ResolutionUnit", "YCbCrPositioning",
-                                         "YCbCrCoefficients", "ReferenceBlackWhite", "TransferFunction",
-                                         "WhitePoint", "PrimaryChromaticities", "PhotometricInterpretation"),
-        "http://ns.adobe.com/exif/1.0/": ("ColorSpace",),
-        "http://cipa.jp/exif/1.0/": ("Gamma",),
-        "http://ns.adobe.com/photoshop/1.0/": ("ICCProfile",),
-    }
-    for ext, data, start, end in ((".jpg", jpg, 20, -2), (".png", png, 33, -12)):
-        def exif(tiff):
-            return segment(225, b"Exif\0\0" + tiff) if ext == ".jpg" else chunk(b"eXIf", tiff)
-
-        def xmp(packet):
-            if ext == ".jpg":
-                return segment(225, b"http://ns.adobe.com/xap/1.0/\0" + packet)
-            return chunk(b"iTXt", b"XML:com.adobe.xmp" + bytes(5) + packet)
-
-        def case(name, body, failure, at=start):
-            return name + ext, data[:at] + body + data[at:], failure
-
-        for tag in (301, 318, 319, 529, 532):
-            for endian, order in (("<", "II"), (">", "MM")):
-                yield case(f"table-{tag}-{order}", exif(with_table(tag, endian)), excluded)
-        for uri, fields in names.items():
-            for field in fields:
-                attr = f'<x xmlns:q="{uri}" q:{field}="1"/>'
-                elem = f'<x><{field} xmlns="{uri}">1</{field}></x>'
-                yield case("attr-" + field, xmp(attr.encode()), excluded)
-                yield case("elem-" + field, xmp(elem.encode()), excluded)
-        yield case("unrelated", xmp(b'<x xmlns:tiff="urn:other" tiff:XResolution="72"><ColorSpace/></x>'), "None")
-        yield case("literal", xmp(b'<x><![CDATA[<!DOCTYPE x>]]></x>'), "None")
-        yield case("doctype", xmp(b'<!DOCTYPE x><x/>'), malformed)
-        yield case("extended", xmp(b'<x xmlns:n="http://ns.adobe.com/xmp/note/" n:HasExtendedXMP="1"/>'), excluded)
-        yield case("gain", xmp(b'<x xmlns:h="http://ns.adobe.com/hdr-gain-map/1.0/" h:Version="1"/>'), excluded)
-        equal = xmp(b'<Orientation xmlns="http://ns.adobe.com/tiff/1.0/"><![CDATA[ +006 ]]></Orientation>')
-        other = xmp(b'<x xmlns:t="http://ns.adobe.com/tiff/1.0/" t:Orientation="8"/>')
-        yield case("matching", exif(orientation) + equal, "None")
-        yield case("reverse", equal + exif(orientation), "None")
-        yield case("different", exif(orientation) + other, conflict)
-        yield case("different-reverse", other + exif(orientation), conflict)
-        yield case("different-packets", other + equal, conflict)
-        yield case("matching-packets", other * 2, "None")
-        yield case("nested-field", equal + xmp(b'<x xmlns:t="http://ns.adobe.com/tiff/1.0/">'
-                                              b'<y><t:WhitePoint>1</t:WhitePoint></y></x>'), excluded)
-        yield case("double", exif(orientation) * 2, excluded)
-        for index, token in enumerate((b"0", b"9", b"-1", b"1_0", b"6<x/>", b"+ 6", b"")):
-            xml = b'<Orientation xmlns="http://ns.adobe.com/tiff/1.0/">' + token + b'</Orientation>'
-            yield case(f"invalid-{index}", xmp(xml), malformed)
-        for stem, failure in (("conflict-srgb-r03", conflict), ("adobe-nonstandard-colorspace-2", "None"),
-                              ("duplicate-color", malformed), ("outside-ifd", malformed),
-                              ("zero-gamma-denominator", malformed)):
-            yield case(stem, exif((fixtures / (stem + ".tif")).read_bytes()), failure)
-        adobe = (fixtures / "adobe-nonstandard-colorspace-2.tif").read_bytes()
-        yield case("conflict-adobe-r98", exif(adobe.replace(b"R03\0", b"R98\0")), conflict)
-        yield case("other-index", exif(adobe.replace(b"R03\0", b"R00\0")), excluded)
-        yield case("late-exif", exif(orientation), excluded, end)
-        yield case("late-xmp", equal, excluded, end)
-        if ext == ".jpg":
-            comment = segment(254, PRIVATE)
-            yield case("early-comment", comment, "None")
-            yield case("late-comment", comment, excluded, end)
-            icc = segment(226, b"ICC_PROFILE\0\1\1abc")
-            yield case("late-icc", icc, excluded, end)
-            yield case("duplicate-icc", icc * 2, malformed)
-            yield case("inconsistent-icc", icc + segment(226, b"ICC_PROFILE\0\2\2def"), malformed)
-            yield case("missing-icc", segment(226, b"ICC_PROFILE\0\1\2abc"), malformed)
-            yield case("late-jfif", jpg[2:20], excluded, end)
-            marker = segment(238, b"Adobe\0d" + bytes(5))
-            yield case("late-adobe", marker, excluded, end)
-            yield case("jfif-conflict", marker, conflict)
-            progressive = (fixtures / "progressive.jpg").read_bytes()
-            split = progressive.index(b"\xff\xda", progressive.index(b"\xff\xda") + 2)
-            yield "between-comment.jpg", progressive[:split] + comment + progressive[split:], excluded
-        else:
-            for code, body in ((b"tEXt", b"A\0test"), (b"zTXt", b"A\0\0" + zlib.compress(PRIVATE)),
-                               (b"iTXt", b"A" + bytes(5) + PRIVATE), (b"tIME", b"\x07\xe8\1\1\0\0\0")):
-                yield case("early-" + code.decode(), chunk(code, body), "None")
-                yield case("late-" + code.decode(), chunk(code, body), excluded, end)
-            yield case("raw", chunk(b"tEXt", b"Raw profile type exif\0abc"), excluded)
-            yield case("compressed", chunk(b"iTXt", b"XML:com.adobe.xmp\0\1\0\0\0" + zlib.compress(b"<x/>")), excluded)
-            srgb = chunk(b"sRGB", b"\0")
-            yield case("color-match", srgb + chunk(b"gAMA", struct.pack(">I", 45455)), "None")
-            yield case("color-conflict", chunk(b"gAMA", struct.pack(">I", 45454)) + srgb, conflict)
-            chroma = struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
-            yield case("chroma-match", chunk(b"cHRM", chroma) + srgb, "None")
-            yield case("chroma-conflict", srgb + chunk(b"cHRM", chroma[:-1] + b"\0"), conflict)
-            yield case("profile-conflict", srgb + chunk(b"iCCP", b"ICC\0\0" + zlib.compress(b"test")), conflict)
-            yield case("late-color", srgb, malformed, end)
+from photos import check, inventory, pixels, report, sha
+from recipes import Case, PRIVATE, chunk, recipes, segment
 
 
 def prepare(work, fixtures, headers):
+    require(headers.resolve() == (work / "headers").resolve(), "Generate samples under WORK/headers")
+    require(fixtures.resolve() == Path(__file__).resolve().parents[1] / "KeelMatrix.ImageMetadataFilter.Tests/Fixtures",
+            "Use the repository fixtures")
     inputs = work / "input"
     inputs.mkdir(parents=True)
-    jpg = (fixtures / "base.jpg").read_bytes()
-    png = (fixtures / "rgb.png").read_bytes()
-    tiff = (fixtures / "adobe-le.tif").read_bytes()
-    orientation = struct.pack("<2sHIHHHIH6x", b"II", 42, 8, 1, 0x112, 3, 1, 6)
-    packet = b'<x xmlns:t="http://ns.adobe.com/tiff/1.0/" t:Orientation="+06"/>'
-
-    def jpeg(*parts):
-        return jpg[:20] + b"".join(parts) + jpg[20:]
-
-    def image(*parts):
-        return png[:33] + b"".join(parts) + png[33:]
-
-    cases = {
-        "base.jpg": jpg,
-        "rgb.png": png,
-        "progressive.jpg": (fixtures / "progressive.jpg").read_bytes(),
-        "orientation.jpg": jpeg(segment(225, b"Exif\0\0" + orientation)),
-        "orientation.png": image(chunk(b"eXIf", orientation)),
-        "fields.jpg": jpeg(segment(225, b"Exif\0\0" + tiff), segment(254, PRIVATE)),
-        "fields.png": image(chunk(b"eXIf", (fixtures / "srgb-be.tif").read_bytes()),
-                            chunk(b"tEXt", b"Comment\0" + PRIVATE)),
-        "xmp.jpg": jpeg(segment(225, XMP + packet)),
-        "xmp.png": image(chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0" + packet)),
-        "thumb.jpg": jpg[:2] + segment(224, jpg[6:18] + b"\1\1abc") + jpg[20:],
-        "aspect.png": image(chunk(b"pHYs", struct.pack(">IIB", 300, 150, 1)),
-                            chunk(b"tRNS", bytes(6)), chunk(b"tIME", b"\x07\xe8\1\1\0\0\0"),
-                            chunk(b"zTXt", b"Comment\0\0" + zlib.compress(PRIVATE))),
-        "unsupported.jpg": jpeg(segment(227, PRIVATE)),
-        "duplicate.png": image(chunk(b"eXIf", tiff), chunk(b"eXIf", tiff)),
-    }
-    cases.update({sample.name: sample.read_bytes() for sample in headers.glob("*.jpg")})
-    predictions = {"unsupported.jpg": "UnsupportedFeature", "duplicate.png": "UnsupportedFeature"}
-    for name, data, failure in admission_cases(fixtures, jpg, png, orientation):
-        require(name not in cases, "Duplicate fixture")
-        cases[name] = data
-        predictions[name] = failure
-    for name, data in cases.items():
-        (inputs / name).write_bytes(data)
-    hashes = {name: sha(data) for name, data in cases.items()}
-    inventory(work, hashes)
-    for name, row in report(work / "expectations.tsv").items():
-        require(row["failure"] == predictions.get(name, "None"), f"Incorrect classification for {name}: {row}")
+    cases = recipes(fixtures, headers)
+    for name, case in cases.items():
+        (inputs / name).write_bytes(case.data)
+    inventory(work, cases)
 
 
 def write_rows(path, rows):
@@ -180,10 +30,12 @@ def write_rows(path, rows):
         writer.writerows(rows)
 
 
-def forged_successes(work, records):
+def forged_successes(work, records, cases):
     # Give the checker a matching false expectation, input digest, plausible removals,
     # clean output and a success report from the equivalent admitted image.
     for name, row in records.items():
+        unchanged = False
+        count = "1"
         if name.startswith("table-") and "-II." in name:
             donor, removed = "orientation" + Path(name).suffix, "exif"
         elif name.startswith(("attr-", "elem-")):
@@ -192,30 +44,54 @@ def forged_successes(work, records):
             donor, removed = "base.jpg", "comments"
         elif name in ("late-tEXt.png", "late-zTXt.png", "late-iTXt.png", "late-tIME.png"):
             donor, removed = "rgb.png", "time" if name == "late-tIME.png" else "text"
+        elif name.startswith("probe-") and cases[name].failure != "None":
+            stem = Path(name).stem.removeprefix("probe-")
+            donor = "base.jpg" if name.endswith(".jpg") else "rgb.png"
+            if stem.startswith(("depth-", "single-", "nodes-", "mixed-", "xmp-bytes-", "characters-")):
+                removed = "xmp"
+                count = "2" if stem.startswith(("nodes-", "characters-")) else "1"
+            elif stem in ("space", "decl", "reserved"):
+                removed = "xmp"
+            elif stem.startswith(("lang-", "empty-compressed", "text-framing-")):
+                removed = "text"
+            elif stem.startswith(("bad-icc-name", "container-", "idats-", "dc2-", "dc3-", "ac2-", "ac3-")):
+                unchanged, removed = True, None
+            else:
+                continue
         else:
             continue
-        require(row["actual"]["failure"] == "UnsupportedFeature", "Expected an excluded input")
+        failure = cases[name].failure
+        require(failure != "None" and row["actual"]["failure"] == failure, "Expected an excluded input")
         with TemporaryDirectory(dir=work) as directory:
             probe = Path(directory)
             (probe / "input").mkdir()
             (probe / "output").mkdir()
             data = (work / "input" / name).read_bytes()
             (probe / "input" / name).write_bytes(data)
-            (probe / "output" / name).write_bytes((work / "output" / donor).read_bytes())
-            write_rows(probe / "expectations.tsv", [row["expected"] | {"failure": "None", "reason": "admitted"}])
-            result = records[donor]["actual"] | {"image": name, "consumed": str(len(data)), removed: "1"}
+            dest = data if unchanged else (work / "output" / donor).read_bytes()
+            (probe / "output" / name).write_bytes(dest)
+            require(pixels(probe / "input" / name) == pixels(probe / "output" / name), "Invalid pixel donor")
+            forged = records[donor]["expected"] | {"image": name, "sha256": sha(data)}
+            write_rows(probe / "expectations.tsv", [forged])
+            result = records[donor]["actual"] | {"image": name, "consumed": str(len(data)), "written": str(len(dest))}
+            if removed:
+                result[removed] = count
+            if name == "probe-bad-icc-name.png":
+                result["flags"] = "2"
             write_rows(probe / "outcomes.tsv", [result])
             try:
-                check(probe)
+                check(probe, {name: cases[name]})
             except ValueError as exc:
-                require("Input admission mismatch: UnsupportedFeature" in str(exc), f"Unexpected error: {exc}")
+                require(f"Input admission mismatch: {failure}" in str(exc), f"Unexpected error: {exc}")
                 print(f"Rejected forged success for {exc}")
             else:
                 raise AssertionError(f"Accepted forged success for {name}")
 
 
 def negative(work):
-    records = {row["image"]: row for row in check(work)}
+    fixtures = Path(__file__).resolve().parents[1] / "KeelMatrix.ImageMetadataFilter.Tests/Fixtures"
+    cases = recipes(fixtures, work / "headers")
+    records = {row["image"]: row for row in check(work, cases)}
     for name in ("dense-DQT", "dense-DHT", "single-DQT", "single-DHT", "DRI",
                  "between-single", "between-dense", "between-DRI", "mixed-limit"):
         sample = records[name + ".jpg"]
@@ -226,7 +102,8 @@ def negative(work):
         sample, original = records[name], records["fill-End.jpg"]
         require(sample["pillow_output"] == original["pillow_input"] and
                 sample["actual"]["gdi_output"] == original["actual"]["gdi_input"], "Restart pixels changed")
-    forged_successes(work, records)
+    forged_successes(work, records, cases)
+    unclassified(work, records)
     # Exercise mutations on the affected files without decoding every large header fixture again.
     with TemporaryDirectory(dir=work) as directory:
         probe = Path(directory)
@@ -240,11 +117,49 @@ def negative(work):
                     (probe / folder / name).write_bytes(source.read_bytes())
         write_rows(probe / "expectations.tsv", [records[name]["expected"] for name in names])
         write_rows(probe / "outcomes.tsv", [records[name]["actual"] for name in names])
-        mutations(probe)
+        mutations(probe, {name: cases[name] for name in names})
 
 
-def mutations(work):
-    check(work)
+def unclassified(work, records):
+    """Unknown shapes and sources stop both passes, even with a matching digest and clean donor."""
+    with TemporaryDirectory(dir=work) as directory:
+        probe = Path(directory)
+        name = "rgb.png"
+        clean = (work / "input" / name).read_bytes()
+        data = clean[:33] + chunk(b"iTXt", b"k\0\0\0zh-Hant-TW\0\0abc") + clean[33:]
+        (probe / "input").mkdir()
+        (probe / "input" / name).write_bytes(data)
+        (probe / "output").mkdir()
+        (probe / "output" / name).write_bytes(clean)
+        for original, reference, reason in (
+            (data, Case(data, "None"), "Unclassified iTXt"),
+            (clean, sha(clean), "Unclassified photo source"),
+            (clean, Case(clean, "UnsupportedFeature"), "Recipe disagreement"),
+            (clean, {"input": name, "input_sha256": sha(clean), "encoding": "Windows GDI+ PNG"}, "Unclassified GDI+"),
+        ):
+            (probe / "input" / name).write_bytes(original)
+            expected = probe / "expectations.tsv"
+            try:
+                inventory(probe, {name: reference})
+            except ValueError as exc:
+                require(reason in str(exc) and not expected.exists(), str(exc))
+            else:
+                raise AssertionError("Inventoried an unclassified input")
+            write_rows(expected, [records[name]["expected"] | {"sha256": sha(original)}])
+            write_rows(probe / "outcomes.tsv", [records[name]["actual"] | {
+                "consumed": str(len(original)), "text": "1" if original == data else "0"}])
+            try:
+                check(probe, {name: reference})
+            except ValueError as exc:
+                require(reason in str(exc), str(exc))
+                print("Stopped at inventory and reconciliation:", reason)
+            else:
+                raise AssertionError("Certified an unclassified input")
+            expected.unlink()
+
+
+def mutations(work, sources):
+    check(work, sources)
     outputs = work / "output"
     outcomes = work / "outcomes.tsv"
 
@@ -256,7 +171,7 @@ def mutations(work):
             else:
                 path.write_bytes(replacement)
             try:
-                check(work)
+                check(work, sources)
             except ValueError as exc:
                 require(reason in str(exc), f"Unexpected error: {exc}")
                 print(f"Rejected {path.name}: {reason}")
@@ -307,6 +222,30 @@ def mutations(work):
         rejects(path, wire[:pos] + replacement + wire[pos + len(replacement):], "Presentation fields changed")
     rejects(path, wire.replace(b"0232", b"0231"), "Invalid EXIF version")
     rejects(path, wire.replace(b"0100", b"0101"), "Invalid EXIF version")
+    # Mutate the corresponding big-endian PNG fields, preserving chunk lengths and CRCs.
+    path = outputs / "fields.png"
+    wire = path.read_bytes()
+    pos = wire.index(b"eXIf")
+    end = pos + 4 + int.from_bytes(wire[pos - 4:pos])
+    tiff = wire[pos + 4:end]
+    require(tiff[:2] == b"MM", "Expected big-endian TIFF")
+
+    def changed(body):
+        return wire[:pos - 4] + chunk(b"eXIf", body) + wire[end + 4:]
+
+    for tag, value in [(274, b"\0\7"), (282, struct.pack(">II", 600, 2)), (283, struct.pack(">II", 299, 1)),
+                       (296, b"\0\3"), (531, b"\0\2"), (40961, b"\xff\xff"),
+                       (42240, struct.pack(">II", 11, 5)), (1, b"R03\0")]:
+        kind = 5 if len(value) == 8 else 2 if tag == 1 else 3
+        at = tiff.index(struct.pack(">HHI", tag, kind, 4 if tag == 1 else 1)) + 8
+        if kind == 5:
+            at = int.from_bytes(tiff[at:at + 4])
+        reason = "Conflicting EXIF color signals" if tag == 1 else "Presentation fields changed"
+        rejects(path, changed(tiff[:at] + value + tiff[at + len(value):]), reason)
+    rejects(path, changed(tiff + PRIVATE), "Trailing TIFF bytes")
+    rejects(path, None, "Output missing")
+    rejects(outputs / "extra.png", wire, "Output missing or extra")
+    rejects(path, wire[:33] + chunk(b"tEXt", b"Caption\0" + PRIVATE) + wire[33:], "Forbidden PNG metadata")
     aspect = outputs / "aspect.png"
     wire = aspect.read_bytes()
     rejects(aspect, wire.replace(chunk(b"tRNS", bytes(6)), chunk(b"tRNS", bytes(5) + b"\1")),
@@ -332,14 +271,47 @@ def mutations(work):
     lines = outcomes.read_bytes().splitlines(keepends=True)
     rejects(outcomes, b"".join(lines[:-1]), "Input or result missing")
     rejects(outcomes, b"".join(lines + lines[-1:]), "Empty or duplicate report")
-    check(work)
+
+    def altered(table, name, **changes):
+        stream = io.StringIO()
+        writer = csv.DictWriter(stream, fieldnames=table[name], delimiter="\t")
+        writer.writeheader()
+        writer.writerows(row | changes if key == name else row for key, row in table.items())
+        return stream.getvalue().encode()
+
+    for key, value, reason in (("failure", "UnsupportedFeature", "Unexpected outcome"),
+                               ("flags", "1", "False preservation claim"),
+                               ("written", "1", "Byte counts"), ("consumed", "1", "Byte counts"),
+                               ("orientation", "8", "False preservation claim"),
+                               ("text", "0", "Removal count mismatch"),
+                               ("gdi_output", "0" * 64, "Missing or different GDI+")):
+        rejects(outcomes, altered(rows, "fields.png", **{key: value}), reason)
+    rejects(outcomes, altered(rows, "unsupported.jpg", comments="1"), "Removal count mismatch")
+    rejects(outcomes, altered(rows, "unsupported.jpg", offset="1"), "Unjustified refusal")
+    inventory_path = work / "expectations.tsv"
+    expected = report(inventory_path)
+    for name in ("fields.png", "unsupported.jpg"):
+        for key, value in (("reason", "other rule"), ("facts", "{}"), ("max_characters", "1"), ("sha256", "0" * 64)):
+            rejects(inventory_path, altered(expected, name, **{key: value}), "Source facts, reason or hash changed")
+    # A matching false refusal must fail even with no destination and no claimed preservation.
+    original = outcomes.read_bytes()
+    original_png = path.read_bytes()
+    try:
+        path.unlink()
+        outcomes.write_bytes(altered(rows, "fields.png", failure="UnsupportedFeature", flags="0", orientation="",
+                                     offset="33", gdi_input="", gdi_output=""))
+        rejects(inventory_path, altered(expected, "fields.png", failure="UnsupportedFeature"), "Input admission mismatch")
+    finally:
+        outcomes.write_bytes(original)
+        path.write_bytes(original_png)
+    check(work, sources)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Test the checker with forged results on a disposable synthetic corpus.")
+    parser = argparse.ArgumentParser(description="Test admission, forged predictions and outcomes on reviewed synthetic recipes.")
     parser.add_argument("work", type=Path)
     parser.add_argument("--fixtures", type=Path, help="prepare and classify synthetic inputs before filtering instead")
-    parser.add_argument("--headers", type=Path, help="generated JPEG samples for use with --fixtures")
+    parser.add_argument("--headers", type=Path, help="generated JPEG samples in WORK/headers for use with --fixtures")
     args = parser.parse_args()
     if bool(args.fixtures) != bool(args.headers):
         parser.error("Supply --fixtures and --headers together.")

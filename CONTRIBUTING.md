@@ -16,7 +16,9 @@ From the repository root, run `dotnet test -c Release` for behavior changes. Run
 
 GitHub runs shipping validation for pushes to `main` and pull requests targeting `main`. Each Windows, Ubuntu and Intel macOS job builds the package and tests it from a clean install. Windows and Ubuntu also run the allocation and memory checks. Maintainers can run the same matrix manually.
 
-Windows validation classifies [synthetic inputs](tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md) before filtering, checks the installed package against those predictions and tests the checker with forged successes and damaged outputs. For successful cases it compares retained bytes, metadata and the before and after pixels from GDI+ and Pillow. Run [Photo qualification](tests/Corpus/README.md) separately to test a specific package on 200 credited photographs. CI does not download the photo archive.
+Windows validation builds [synthetic inputs](tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md) from [recipes](tests/Corpus/recipes.py) with known outcomes. An independent reader checks the original bytes before filtering and again against the recorded facts after the installed package runs. An unclassified input stops validation. The tests include forged predictions, false reports and damaged outputs. Successful cases compare retained bytes, metadata and pixels from GDI+ and Pillow.
+
+Run [Photo qualification](tests/Corpus/README.md) separately to check a specific package against 200 credited photographs with known container profiles. CI does not download the photo archive.
 
 The resource checks run a warmed 1, 10, 50 and 200 MiB series. JPEG cases vary table density, values, restart intervals and placement across scans. The restart checks on .NET 10 and Windows .NET Framework 4.8.1 compare equal-length images with fill at the end, spread across restart markers or aligned to split markers and stuffed pairs. They compare each output byte and measure synchronous calls and pending 4 or 64 KiB reads with pending 64 KiB writes. The 1 MiB allocation ceiling excludes caller buffers and completion objects. The separate metadata test samples live managed memory.
 
