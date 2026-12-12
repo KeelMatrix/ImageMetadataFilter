@@ -1,10 +1,10 @@
 # Photo qualification
 
-Use Windows with the .NET SDK selected by `global.json`, the .NET Framework 4.8.1 Developer Pack and runtime, PowerShell 7.4 or later, and Python 3.11 or later with Pillow. Run the commands in one PowerShell session from the root of a clean checkout of the candidate revision.
+Use a clean checkout on Windows x64, the SDK selected by `global.json`, the .NET Framework 4.8.1 Developer Pack and runtime, PowerShell 7.4 or later and Python 3.13. Install the pinned Pillow wheel and build the shipping package as described in [Contributing](../../CONTRIBUTING.md#validation). Run the commands below in one PowerShell session from the repository root. Keep the images and reports outside the repository.
 
 ## Select the candidate package
 
-Build the local feed with `pwsh ./build/Validate.ps1 -DevelopmentPackage` as described in [Contributing](../../CONTRIBUTING.md#validation). If you already have the candidate archive, set `$feed` to its directory and `$version` to its exact NuGet version below. Each run gets a fresh package cache and an empty output directory.
+Start with an empty cache for each candidate. If you already have the exact archive, set `$feed` and `$version` to its directory and version.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -13,39 +13,47 @@ $feed = (Resolve-Path ./artifacts/packages).Path
 $project = './tests/Corpus/Corpus.csproj'
 $version = (dotnet msbuild $project -getProperty:Version).Trim()
 $work = [IO.Directory]::CreateTempSubdirectory('imf-photos-').FullName
-New-Item -ItemType Directory "$work/output" | Out-Null
-
+Get-FileHash "$feed/KeelMatrix.ImageMetadataFilter.$version.nupkg"
 dotnet restore $project "-p:Version=$version" --source $feed --packages "$work/packages" `
     --configfile ./NuGet.config --lock-file-path "$work/packages.lock.json"
 ```
 
-The checker targets .NET Framework 4.8.1. In `tests/Corpus/obj/project.assets.json`, the runtime asset for `KeelMatrix.ImageMetadataFilter/<version>` should be `lib/netstandard2.0/KeelMatrix.ImageMetadataFilter.dll`.
+The checker targets .NET Framework 4.8.1. In `tests/Corpus/obj/project.assets.json`, confirm the runtime asset for `KeelMatrix.ImageMetadataFilter/<version>` is `lib/netstandard2.0/KeelMatrix.ImageMetadataFilter.dll`.
 
-## Prepare the inputs
+## Prepare 200 distinct photographs
 
-For representative-photo qualification, use the archive from the [TensorFlow image loading tutorial](https://www.tensorflow.org/tutorials/load_data/images). The script verifies the archive digest, keeps 100 original JPEGs and converts 25 other credited photos to RGB or indexed PNG with removable text. Keep `credits.tsv` with local copies for the photographer, Flickr source, CC BY 2.0 license and hashes. The photos stay outside the package.
+The [TensorFlow image loading tutorial](https://www.tensorflow.org/tutorials/load_data/images) uses this archive. The script checks its digest and license notice, then selects 40 credited photographs from each of five classes in filename order. It keeps the first 20 JPEGs in each class unchanged, encodes the next ten as RGB or indexed PNG with Pillow and removable text, and encodes the last ten as PNG with Windows GDI+. Original camera models are unknown. Keep `credits.tsv` with local copies for the photographer, Flickr source, CC BY 2.0 license, encoding and hashes.
 
 ```powershell
 $archive = "$work/flower_photos.tgz"
 Invoke-WebRequest https://storage.googleapis.com/download.tensorflow.org/example_images/flower_photos.tgz -OutFile $archive
-python ./tests/Corpus/photos.py $work --archive $archive
+python -B ./tests/Corpus/photos.py $work --archive $archive
 ```
 
-For a quick check of the commands, use this input block in place of the archive block. Both [synthetic controls](../KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md) should succeed with identical source and filtered file hashes.
+## Run the checker
+
+```powershell
+dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- $work
+python -B ./tests/Corpus/photos.py $work
+Get-Content "$work/outcomes.tsv"
+```
+
+Preparation records each source hash and expected outcome in `expectations.tsv` before filtering. All 200 photographs should succeed. The synthetic cases in Windows validation also cover two predeclared refusals with reasons. Any unexpected result, missing or extra file, duplicate report row or output for a refusal fails validation.
+
+Keep `checks.json` with the reports and package hash. It records each outcome, both decoders' input and output pixel hashes, retained byte hash, fields, removal counts and preservation flags. Compare each decoder with itself. GDI+ and Pillow use different pixel layouts. The independent reader checks JPEG markers and scans, PNG chunks and CRCs, JFIF thumbnail removal, XMP orientation and all eight EXIF fields including exact rational pairs. It checks the reconstructed tag set, directory links and fixed versions. These comparisons do not establish identical rendering in every color-managed viewer.
+
+## Repeat the synthetic checks separately
+
+Use a new work directory from the package selection step. These commands also test rejection of missing outputs, changed fields, forbidden metadata, damaged retained bytes and false reports. Only run these controls on the disposable synthetic set.
 
 ```powershell
 $fixtures = './tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures'
-New-Item -ItemType Directory "$work/input" | Out-Null
-Copy-Item "$fixtures/base.jpg","$fixtures/rgb.png" "$work/input"
+$resources = './tests/Resources/Resources.csproj'
+dotnet restore $resources "-p:Version=$version" --source $feed --packages "$work/packages" `
+    --configfile ./NuGet.config --lock-file-path "$work/resources.lock.json"
+dotnet run --project $resources -c Release --no-restore "-p:Version=$version" -- $fixtures --samples "$work/headers"
+python -B ./tests/Corpus/controls.py $work --fixtures $fixtures --headers "$work/headers"
+dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- $work
+python -B ./tests/Corpus/photos.py $work
+python -B ./tests/Corpus/controls.py $work
 ```
-
-## Run the checker and review the report
-
-```powershell
-dotnet run --project $project -c Release --no-restore "-p:Version=$version" -- "$work/input" "$work/output" |
-    Tee-Object -FilePath "$work/outcomes.tsv"
-python ./tests/Corpus/photos.py $work
-Get-Content "$work/hashes.tsv"
-```
-
-Review one outcome per input in `outcomes.tsv`. A `None` in the failure column means the checker compared decoded pixels with Windows GDI+ and wrote the output. Account for each refusal separately. Expect one data row in `hashes.tsv` per successful output. Python checks that the dimensions, Pillow RGBA pixels and retained JPEG or PNG data match before writing each row. Removing metadata can change the whole-file hash. Keep the reports you need before removing the temporary directory shown by `$work`.

@@ -100,13 +100,18 @@ internal sealed class StreamCursor(Stream input, Stream output, long limit, bool
     {
         while (count > 0)
         {
-            token.ThrowIfCancellationRequested();
-            int take = (int)Math.Min(count, BlockSize - pendingCount);
-            for (int i = 0; i < take; i++) pending[pendingCount + i] = value;
-            pendingCount += take;
+            int take = (int)Math.Min(count, WriteRoom);
+            await FillBlock(value, take).ConfigureAwait(false);
             count -= take;
-            if (pendingCount == BlockSize) await Drain().ConfigureAwait(false);
         }
+    }
+
+    internal Task FillBlock(byte value, int count)
+    {
+        token.ThrowIfCancellationRequested();
+        for (int i = 0; i < count; i++) pending[pendingCount + i] = value;
+        pendingCount += count;
+        return pendingCount == BlockSize ? Drain() : Task.CompletedTask;
     }
 
     internal Task Drain()

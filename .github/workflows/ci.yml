@@ -26,6 +26,13 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - name: Install photo checker dependency
+        if: runner.os == 'Windows'
+        run: python -m pip install --only-binary=:all: --require-hashes -r tests/Corpus/requirements-windows.txt
       - name: Validate library and clean consumers
         shell: pwsh
         run: ./build/Validate.ps1 -MeasureResources:($IsLinux)

@@ -4,26 +4,56 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using KeelMatrix.ImageMetadataFilter;
 
-if (args.Length != 2) throw new ArgumentException("Supply corpus and empty output directories.");
-Directory.CreateDirectory(args[1]);
-foreach (string source in Directory.GetFiles(args[0]).OrderBy(p => p, StringComparer.Ordinal))
+if (args.Length != 1) throw new ArgumentException("Supply the prepared corpus directory.");
+string work = args[0];
+string output = Path.Combine(work, "output");
+Directory.CreateDirectory(output);
+if (Directory.EnumerateFileSystemEntries(output).Any()) throw new InvalidDataException("Output must be empty.");
+var expected = File.ReadLines(Path.Combine(work, "expectations.tsv")).Skip(1)
+    .Select(line => line.Split('\t')).ToDictionary(c => c[0], StringComparer.Ordinal);
+var sources = Directory.GetFiles(Path.Combine(work, "input")).OrderBy(p => p, StringComparer.Ordinal).ToArray();
+if (sources.Length == 0 || sources.Length != expected.Count) throw new InvalidDataException("Input count mismatch.");
+
+using var report = new StreamWriter(Path.Combine(work, "outcomes.tsv"));
+report.WriteLine("image\tformat\tfailure\toffset\tconsumed\twritten\torientation\tflags\texif\txmp\tcomments\ttext\ttime\tthumbnails\tgdi_input\tgdi_output");
+foreach (string source in sources)
 {
     string name = Path.GetFileName(source);
+    var entry = expected[name];
     using var bytes = File.OpenRead(source);
+    using (var hash = SHA256.Create())
+    {
+        string digest = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
+        if (!digest.Equals(entry[1], StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Input changed: " + name);
+        bytes.Position = 0;
+    }
     using var staged = new MemoryStream();
     var result = await ImageMetadataFilter.FilterAsync(bytes, staged);
-    Console.WriteLine($"{name}\t{result.Failure}\t{result.FailureOffset}\t{result.PreservedFields}");
-    if (!result.Succeeded) continue;
-    if (staged.Length > bytes.Length + 1024) throw new InvalidDataException(name);
-    staged.Position = 0;
-    bytes.Position = 0;
-    if (!PixelHash(bytes).SequenceEqual(PixelHash(staged))) throw new InvalidDataException("GDI+ pixel difference in " + name);
-    staged.Position = 0;
-    using var output = new FileStream(Path.Combine(args[1],name),FileMode.CreateNew,FileAccess.Write);
-    staged.CopyTo(output);
+    if (result.Failure.ToString() != entry[2] || (!result.Succeeded && string.IsNullOrWhiteSpace(entry[3])))
+        throw new InvalidDataException($"{name}: expected {entry[2]}, got {result.Failure} at {result.FailureOffset}");
+    if (result.InputBytesConsumed != bytes.Position || result.OutputBytesWritten != staged.Length)
+        throw new InvalidDataException("Stream counters differ in " + name);
+    string before = "", after = "";
+    if (result.Succeeded)
+    {
+        if (staged.Length > bytes.Length + 1024) throw new InvalidDataException(name);
+        staged.Position = bytes.Position = 0;
+        before = PixelHash(bytes);
+        after = PixelHash(staged);
+        if (before != after) throw new InvalidDataException("GDI+ pixel difference in " + name);
+        staged.Position = 0;
+        using var dest = new FileStream(Path.Combine(output, name), FileMode.CreateNew, FileAccess.Write);
+        staged.CopyTo(dest);
+    }
+    var removed = result.RemovedMetadata;
+    report.WriteLine(string.Join("\t", name, result.Format, result.Failure, result.FailureOffset,
+        result.InputBytesConsumed, result.OutputBytesWritten, result.Orientation, (int)result.PreservedFields,
+        removed.ExifContainers, removed.XmpPackets, removed.JpegComments, removed.PngTextChunks,
+        removed.PngTimeChunks, removed.JfifThumbnails, before, after));
 }
+Console.WriteLine($"Recorded {sources.Length} corpus outcomes with GDI+ comparisons on success.");
 
-static byte[] PixelHash(Stream source)
+static string PixelHash(Stream source)
 {
     using var image = new Bitmap(source);
     var bounds = new Rectangle(0,0,image.Width,image.Height);
@@ -34,7 +64,7 @@ static byte[] PixelHash(Stream source)
         for (int y = 0; y < image.Height; y++)
             Marshal.Copy(IntPtr.Add(locked.Scan0,y*locked.Stride),rgba,y*image.Width*4,image.Width*4);
         using var hash = SHA256.Create();
-        return hash.ComputeHash(rgba);
+        return BitConverter.ToString(hash.ComputeHash(rgba)).Replace("-", "");
     }
     finally {image.UnlockBits(locked);}
 }

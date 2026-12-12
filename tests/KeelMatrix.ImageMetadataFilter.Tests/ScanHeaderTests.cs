@@ -55,6 +55,31 @@ public class ScanHeaderTests
     }
 
     [Fact]
+    public async Task ShortHeadersCannotBorrowBytesFromThePreviousSegment()
+    {
+        byte[] frame = Frame(false, 8, 1);
+        byte[] scan = Scan(63, 1);
+        var tables = Join(Quant(0), Huffman(0), Huffman(16));
+        foreach (var valid in new[] { Quant(0), Huffman(0), Segment(0xdd, [0, 0]), frame, scan })
+        {
+            foreach (int size in new[] { 0, valid.Length - 5 })
+            {
+                byte[] shortHeader = Segment(valid[1], valid[4..(4 + size)]);
+                byte[] image = valid[1] switch
+                {
+                    0xc0 => Image(tables, shortHeader, scan),
+                    0xda => Image(tables, frame, shortHeader),
+                    _ => Image(tables, valid, shortHeader, frame, scan)
+                };
+                Check(image, MalformedContainer);
+                using var input = new MemoryStream(image);
+                var result = await ImageMetadataFilter.FilterAsync(input, Stream.Null);
+                Assert.Equal(MalformedContainer, result.Failure);
+            }
+        }
+    }
+
+    [Fact]
     public void ProgressiveQuantizationRemainsStableAcrossScansOfAComponent()
     {
         var dc = Join(Quant(0), Huffman(0), Huffman(16), Frame(true, 8, 1), Scan(0, 1));
@@ -63,6 +88,10 @@ public class ScanHeaderTests
         Check(Image(dc, Quant(1, 2), ac), None);
         Check(Image(dc, Quant(0, 2), ac), MalformedContainer);
         Check(Image(dc, Quant(0, 2), Quant(0), ac), MalformedContainer);
+        var changed = Quant(0);
+        changed[^1]++;
+        Check(Image(dc, Segment(0xdb, Join(changed[4..], Quant(0)[4..])), ac), MalformedContainer);
+        Check(Image(dc, Segment(0xdb, Join(Quant(0)[4..], Quant(0)[4..])), ac), None);
         Check(Image(Quant(0, 2), dc, ac), None);
     }
 

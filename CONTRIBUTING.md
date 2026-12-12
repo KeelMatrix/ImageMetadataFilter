@@ -1,6 +1,10 @@
 # Contributing
 
-Use the SDK selected by `global.json` and PowerShell 7.4 or later. On Windows the consumer checks also run on .NET Framework 4.8.1.
+Use the SDK selected by `global.json` and PowerShell 7.4 or later. On Windows the consumer checks also run on .NET Framework 4.8.1. Install the Developer Pack and use a Windows x64 Python 3.13 environment with the pinned Pillow wheel. From the repository root, run
+
+```powershell
+python -m pip install --only-binary=:all: --require-hashes -r tests/Corpus/requirements-windows.txt
+```
 
 ## Making changes
 
@@ -12,7 +16,9 @@ From the repository root, run `dotnet test -c Release` for behavior changes. Run
 
 GitHub runs shipping validation for pushes to `main` and pull requests targeting `main`. Each Windows, Ubuntu and Intel macOS job builds the package and tests it from a clean install. Ubuntu also runs the allocation and memory checks. Maintainers can run the same matrix manually.
 
-On Windows, the validator's corpus smoke checks that two clean synthetic fixtures, `base.jpg` and `rgb.png`, come back byte-for-byte identical. Their origin is documented in [Test fixtures](tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md). To qualify a specific package against representative photographs, follow [Photo qualification](tests/Corpus/README.md) and review the per-image outcomes and hash report.
+On Windows, the validator compares GDI+ and Pillow pixels before and after filtering, checks exact retained bytes and metadata, and tests deliberate corruptions against the checker. The inputs include the [synthetic fixtures](tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures.md), JPEG codec headers and expected refusals. To test a specific package on 200 credited photographs, follow [Photo qualification](tests/Corpus/README.md).
+
+The resource checks run a warmed 1, 10, 50 and 200 MiB series. JPEG cases vary table density, values, restart intervals and placement across scans. They compare each output byte and measure synchronous calls and pending reads and writes. The 1 MiB allocation ceiling excludes caller buffers and completion objects. The separate metadata test samples live managed memory.
 
 Keep the root README's unreleased badge, notice and coming-soon installation heading during development and first-release review. The package embeds the README beside the library project.
 

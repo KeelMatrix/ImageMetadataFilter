@@ -13,28 +13,6 @@ internal sealed partial class Operation
     private long fill;
     private readonly byte[] markerHeader = new byte[3];
 
-    private async Task<int> Marker()
-    {
-        Location = IO.Position;
-        Require(await IO.Next().ConfigureAwait(false) == 255);
-        fill = 1;
-        return await FinishMarker().ConfigureAwait(false);
-    }
-
-    private async Task<int> FinishMarker()
-    {
-        while (await IO.Available())
-        {
-            int p = IO.Start;
-            while (p < IO.End && IO.Buffer[p] == 255) p++;
-            fill += p - IO.Start;
-            IO.Start = p;
-            if (p < IO.End) return IO.Buffer[IO.Start++];
-        }
-        Location = IO.Position;
-        throw new Refusal(MalformedContainer);
-    }
-
     // Consume ordinary entropy and complete stuffed pairs in bulk. Carry a split fill run as a count.
     private async Task<int> Entropy()
     {
@@ -117,9 +95,37 @@ internal sealed partial class Operation
     private async Task Jpeg()
     {
         CountContainer(); // SOI
-        int code = await Marker().ConfigureAwait(false);
+        // One buffer for all codec payloads. Keep the actual length separate:
+        // the unused tail may contain a previous definition.
+        var codec = new byte[ushort.MaxValue - 2];
+        int code = -1;
         while (true)
         {
+            // Entropy returns the next marker with its prefix already consumed.
+            // Await refills directly here so a split header needs no per-marker task.
+            if (code < 0)
+            {
+                Location = IO.Position;
+                fill = 0;
+                while (await IO.Available())
+                {
+                    int p = IO.Start;
+                    while (p < IO.End && IO.Buffer[p] == 255) p++;
+                    fill += p - IO.Start;
+                    IO.Start = p;
+                    if (p < IO.End)
+                    {
+                        Require(fill > 0);
+                        code = IO.Buffer[IO.Start++];
+                        break;
+                    }
+                }
+                if (code < 0)
+                {
+                    Location = IO.Position;
+                    throw new Refusal(MalformedContainer);
+                }
+            }
             CountContainer();
             if (code == 0xd9)
             {
@@ -131,44 +137,85 @@ internal sealed partial class Operation
             bool metadata = code is >= 0xe0 and <= 0xef or 0xfe;
             Require(metadata || code is 0xdb or 0xc4 or 0xdd or 0xc0 or 0xc2 or 0xda, UnsupportedFeature);
             Require(!metadata || !scanned, UnsupportedFeature);
-            int length = ((await IO.Next().ConfigureAwait(false) << 8) | await IO.Next().ConfigureAwait(false)) - 2;
+            Require(await IO.Available());
+            int high = IO.Buffer[IO.Start++];
+            Require(await IO.Available());
+            int length = (high << 8 | IO.Buffer[IO.Start++]) - 2;
             Require(length >= 0);
             if (metadata) CountMetadata(length);
             await CheckInputRoom(length).ConfigureAwait(false);
-            int probe = code is 0xe1 or 0xe2 ? Math.Min(length, XmpId.Length) : 0;
-            var prefix = new byte[probe];
-            await IO.Read(prefix, 0, probe).ConfigureAwait(false);
-            if (code == 0xe1 && Prefix(prefix, XmpId)) Require(length <= options.MaxXmpCarrierBytes, MetadataLimitExceeded);
-            if (code == 0xe2 && Prefix(prefix, IccId)) Require((long)iccBytes + length - 14 <= options.MaxIccProfileBytes, MetadataLimitExceeded);
-            var data = new byte[length];
-            Buffer.BlockCopy(prefix, 0, data, 0, probe);
-            await IO.Read(data, probe, length - probe).ConfigureAwait(false);
-            if (metadata) length = JpegMetadata(code, data);
-            else if (code == 0xda)
+            if (metadata)
             {
-                jpeg.Scan(data);
-                if (!scanned)
-                {
-                    Require(iccCount == iccTotal);
-                    Require(!adobe || adobeTransform != 1 || jpeg.Components == 3);
-                    Require(!(adobe && jfif && jpeg.Components == 3 && adobeTransform == 0), AmbiguousPresentation);
-                    if (iccTotal > 0) Presentation.Fields |= ImagePresentationFields.IccProfile;
-                    var tiff = Presentation.Encode();
-                    if (tiff != null)
-                    {
-                        var exif = new byte[6 + tiff.Length];
-                        System.Text.Encoding.ASCII.GetBytes(ExifId, 0, 6, exif, 0);
-                        Buffer.BlockCopy(tiff, 0, exif, 6, tiff.Length);
-                        await Segment(0xe1, exif, exif.Length, 1).ConfigureAwait(false);
-                    }
-                }
+                await MetadataSegment(code, length).ConfigureAwait(false);
+                code = -1;
+                continue;
+            }
+
+            for (int offset = 0; offset < length;)
+            {
+                Require(await IO.Available());
+                offset += IO.Take(codec, offset, length - offset);
+            }
+            if (code == 0xda)
+            {
+                jpeg.Scan(codec, length);
+                if (!scanned) await WritePresentation().ConfigureAwait(false);
                 scanned = true;
                 nextRestart = 0;
             }
-            else jpeg.Header(code, data, jfif);
-            if (length >= 0) await Segment(code, data, length, fill).ConfigureAwait(false);
-            code = code == 0xda ? await Entropy().ConfigureAwait(false) : await Marker().ConfigureAwait(false);
+            else jpeg.Header(code, codec, length, jfif);
+
+            // Stop at the output block boundary and await the caller's write
+            // directly, even when a header straddles two blocks.
+            while (fill > 0)
+            {
+                int take = (int)Math.Min(fill, IO.WriteRoom);
+                await IO.FillBlock(255, take).ConfigureAwait(false);
+                fill -= take;
+            }
+            markerHeader[0] = (byte)code;
+            markerHeader[1] = (byte)high;
+            markerHeader[2] = (byte)(length + 2);
+            for (int i = 0; i < markerHeader.Length; i++)
+                await IO.Write(markerHeader, i, 1).ConfigureAwait(false);
+            for (int offset = 0; offset < length;)
+            {
+                int take = Math.Min(length - offset, IO.WriteRoom);
+                await IO.Write(codec, offset, take).ConfigureAwait(false);
+                offset += take;
+            }
+            code = code == 0xda ? await Entropy().ConfigureAwait(false) : -1;
         }
+    }
+
+    private async Task WritePresentation()
+    {
+        Require(iccCount == iccTotal);
+        Require(!adobe || adobeTransform != 1 || jpeg.Components == 3);
+        Require(!(adobe && jfif && jpeg.Components == 3 && adobeTransform == 0), AmbiguousPresentation);
+        if (iccTotal > 0) Presentation.Fields |= ImagePresentationFields.IccProfile;
+        var tiff = Presentation.Encode();
+        if (tiff != null)
+        {
+            var exif = new byte[6 + tiff.Length];
+            System.Text.Encoding.ASCII.GetBytes(ExifId, 0, 6, exif, 0);
+            Buffer.BlockCopy(tiff, 0, exif, 6, tiff.Length);
+            await Segment(0xe1, exif, exif.Length, 1).ConfigureAwait(false);
+        }
+    }
+
+    private async Task MetadataSegment(int code, int length)
+    {
+        int probe = code is 0xe1 or 0xe2 ? Math.Min(length, XmpId.Length) : 0;
+        var prefix = new byte[probe];
+        await IO.Read(prefix, 0, probe).ConfigureAwait(false);
+        if (code == 0xe1 && Prefix(prefix, XmpId)) Require(length <= options.MaxXmpCarrierBytes, MetadataLimitExceeded);
+        if (code == 0xe2 && Prefix(prefix, IccId)) Require((long)iccBytes + length - 14 <= options.MaxIccProfileBytes, MetadataLimitExceeded);
+        var data = new byte[length];
+        Buffer.BlockCopy(prefix, 0, data, 0, probe);
+        await IO.Read(data, probe, length - probe).ConfigureAwait(false);
+        int retained = JpegMetadata(code, data);
+        if (retained >= 0) await Segment(code, data, retained, fill).ConfigureAwait(false);
     }
 
     private int JpegMetadata(int code, byte[] data)

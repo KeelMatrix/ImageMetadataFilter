@@ -102,6 +102,8 @@ Every `ImageFilterOptions` constructor argument accepts a positive value up to i
 | MaxXmpDepth | 64 | Nested elements, root at one |
 | MaxXmpNodesAndAttributes | 10000 | All reader nodes and attributes across packets |
 
+JPEG quantization tables (DQT), Huffman tables (DHT) and restart intervals (DRI) use bounded working storage, including repeated definitions before and between scans. Each marker counts toward `MaxContainerCount`. A quantization table used by a component must stay consistent across that component's scans. Your staging stream and downstream decoder need their own memory budgets.
+
 When JPEG scan data ends without a terminal marker, the failure offset is the logical end of the input, including an unfinished marker prefix. An invalid restart reports its marker offset.
 
 A successful output grows by at most 1024 bytes. Result counters count removed original EXIF carriers, standard XMP packets, JPEG comments, other PNG text, PNG timestamps and nonempty JFIF thumbnails. Flags describe retained orientation, ICC and the seven other selected EXIF fields.

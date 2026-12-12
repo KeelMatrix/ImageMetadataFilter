@@ -6,7 +6,7 @@ namespace KeelMatrix.ImageMetadataFilter;
 internal sealed class JpegHeaders
 {
     private readonly Dictionary<byte, Component> components = new();
-    private readonly byte[]?[] quant = new byte[4][];
+    private readonly byte[] quant = new byte[4 * 64];
     private readonly int[] quantRevision = new int[4];
     private bool hasWideDefinition;
     private readonly bool[,] huffman = new bool[2, 4];
@@ -21,22 +21,22 @@ internal sealed class JpegHeaders
         internal readonly int[] Bits = Enumerable.Repeat(-1, 64).ToArray();
     }
 
-    internal void Header(int code, byte[] d, bool jfif)
+    internal void Header(int code, byte[] d, int length, bool jfif)
     {
         if (code == 0xdd)
         {
-            Require(d.Length == 2);
+            Require(length == 2);
             RestartInterval = d[0] * 256 + d[1];
         }
-        else if (code == 0xdb) Quantization(d);
-        else if (code == 0xc4) Huffman(d);
+        else if (code == 0xdb) Quantization(d, length);
+        else if (code == 0xc4) Huffman(d, length);
         else
         {
-            Require(components.Count == 0 && d.Length >= 6);
+            Require(components.Count == 0 && length >= 6);
             progressive = code == 0xc2;
             Require(d[0] == 8 || progressive && d[0] == 12);
-            Require(d[5] > 0 && (d[3] | d[4]) != 0 && d.Length == 6 + 3 * d[5]);
-            for (int p = 6; p < d.Length; p += 3)
+            Require(d[5] > 0 && (d[3] | d[4]) != 0 && length == 6 + 3 * d[5]);
+            for (int p = 6; p < length; p += 3)
             {
                 int h = d[p + 1] >> 4, v = d[p + 1] & 15;
                 Require(h is >= 1 and <= 4 && v is >= 1 and <= 4 && d[p + 2] <= 3 && !components.ContainsKey(d[p]));
@@ -50,37 +50,39 @@ internal sealed class JpegHeaders
         }
     }
 
-    private void Quantization(byte[] d)
+    private void Quantization(byte[] d, int length)
     {
-        Require(d.Length > 0);
-        for (int p = 0; p < d.Length;)
+        Require(length > 0);
+        for (int p = 0; p < length;)
         {
             int spec = d[p++], table = spec & 15, precision = spec >> 4;
-            Require(table < 4 && precision <= 1 && d.Length - p >= 64 * (precision + 1));
+            Require(table < 4 && precision <= 1 && length - p >= 64 * (precision + 1));
             hasWideDefinition |= precision == 1;
             Require(components.Count == 0 || precision == 0);
-            if (precision == 0)
-            {
-                var values = new byte[64];
-                Buffer.BlockCopy(d, p, values, 0, values.Length);
-                if (quant[table] == null || !values.SequenceEqual(quant[table]!)) quantRevision[table]++;
-                quant[table] = values;
-            }
+            int start = table * 64;
+            bool changed = false;
             for (int i = 0; i < 64; i++)
             {
                 int value = d[p++];
                 if (precision == 1) value = value * 256 + d[p++];
                 Require(value > 0);
+                if (precision == 0 && quant[start + i] != value)
+                {
+                    changed = true;
+                    quant[start + i] = (byte)value;
+                }
             }
+            // Zero is invalid, so the first definition always starts a revision.
+            if (changed) quantRevision[table]++;
         }
     }
 
-    private void Huffman(byte[] d)
+    private void Huffman(byte[] d, int length)
     {
-        Require(d.Length > 0);
-        for (int p = 0; p < d.Length;)
+        Require(length > 0);
+        for (int p = 0; p < length;)
         {
-            Require(d.Length - p >= 17);
+            Require(length - p >= 17);
             int spec = d[p++], cls = spec >> 4, table = spec & 15;
             Require(cls < 2 && table < 4 && (components.Count == 0 || progressive || table < 2));
             int count = 0, available = 1;
@@ -91,7 +93,7 @@ internal sealed class JpegHeaders
                 Require(available > 0);
                 count += n;
             }
-            Require(count is >= 1 and <= 256 && count <= d.Length - p);
+            Require(count is >= 1 and <= 256 && count <= length - p);
             for (int i = 0; i < count; i++)
             {
                 int symbol = d[p++];
@@ -101,10 +103,10 @@ internal sealed class JpegHeaders
         }
     }
 
-    internal void Scan(byte[] d)
+    internal void Scan(byte[] d, int length)
     {
-        Require(d.Length >= 6 && d[0] >= 1 && d[0] <= components.Count && d.Length == 4 + 2 * d[0]);
-        int first = d[d.Length - 3], last = d[d.Length - 2], approx = d[d.Length - 1];
+        Require(length >= 6 && d[0] >= 1 && d[0] <= components.Count && length == 4 + 2 * d[0]);
+        int first = d[length - 3], last = d[length - 2], approx = d[length - 1];
         int high = approx >> 4, low = approx & 15;
         if (progressive)
         {

@@ -13,7 +13,7 @@ try {
     $Feed = (Resolve-Path -LiteralPath $Feed).Path
     $fixtures = "$root/tests/KeelMatrix.ImageMetadataFilter.Tests/Fixtures"
     $projects = @('samples/Upload')
-    if ($MeasureResources) { $projects += 'tests/Resources' }
+    if ($MeasureResources -or $IsWindows) { $projects += 'tests/Resources' }
     if ($IsWindows) { $projects += 'tests/Corpus' }
     Push-Location $work
     try {
@@ -29,15 +29,19 @@ try {
                     dotnet run --project "$name/$name.csproj" -c Release --no-restore -f $tfm -- "$fixtures/progressive.jpg" "$fixtures/rgb.png"
                 }
             } elseif ($name -eq 'Corpus') {
-                New-Item -ItemType Directory 'corpus-input' | Out-Null
-                Copy-Item "$fixtures/base.jpg","$fixtures/rgb.png" 'corpus-input'
-                dotnet run --project "$name/$name.csproj" -c Release --no-restore -- corpus-input corpus-output
-                foreach ($file in 'base.jpg','rgb.png') {
-                    if ((Get-FileHash "corpus-input/$file").Hash -ne (Get-FileHash "corpus-output/$file").Hash) {
-                        throw "Clean corpus fixture changed: $file"
-                    }
+                $tools = "$root/tests/Corpus"
+                python -B "$tools/controls.py" corpus --fixtures $fixtures --headers headers
+                dotnet run --project "$name/$name.csproj" -c Release --no-restore -- corpus
+                python -B "$tools/photos.py" corpus
+                python -B "$tools/controls.py" corpus
+            } elseif ($name -eq 'Resources') {
+                if ($IsWindows) {
+                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -- $fixtures --samples headers
                 }
-            } else { dotnet run --project "$name/$name.csproj" -c Release --no-restore -- $fixtures }
+                if ($MeasureResources) {
+                    dotnet run --project "$name/$name.csproj" -c Release --no-restore -- $fixtures
+                }
+            }
         }
         # Compile the actual user-facing examples from both distribution surfaces.
         $archive = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem -LiteralPath $Feed -Filter '*.nupkg').FullName)
